@@ -106,6 +106,7 @@ function Both(string a, string b) -> string {
 
 const string_view kMine = "My first post, from an app written in OkayScript! #hello"
 const string_view kRye = "Rye sourdough, day three. The starter finally smells like apples instead of regret. #baking"
+const string_view kPictures = "Three pictures for @jonas #shapes"
 const long kSteps = 28
 
 // The step after waits until tests/simulator.sh has taken the picture and says so with a file in the app's folder.
@@ -195,9 +196,9 @@ function Do(long now) -> string {
         case 26:
             return Press("Close")
         case 27:
-            return Press("More")
+            return PressOn(kPictures, "More")
         default:
-            string menu = Need("Quote")
+            string menu = Both(Need("Quote"), Both(Need("Edit"), Need("Delete")))   // it is my post
             return Both(menu, Shot("10-menu"))
     }
 }
@@ -221,7 +222,7 @@ function PostPhotos() -> string {
     }
     written.At(0).description = string("A star")
     string problem = string("")
-    long _id = OpenStore().AddPhotos("Three pictures for @jonas #shapes", written, 0, ios.UnixTime(), ref problem)
+    long _id = OpenStore().AddPhotos(kPictures, written, 0, ios.UnixTime(), ref problem)
     ios.Restart()
     return problem
 }
