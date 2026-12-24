@@ -1,0 +1,459 @@
+module screens
+import model
+import store
+import okay.ios
+import okay.ios.objc
+
+// The app's screens. What they show and change goes through store.okay, whose data is kept in one file on the phone.
+
+const string_view kDataFile = "okay.json"
+
+// The first screen: the welcome form until the person has joined, then the tabs.
+public function Root() -> ios.View {
+    ios.Tint(ios.Rgb(0x5B5BD6))
+    string saved = string("")
+    ios.ReadFile(ios.PathOf(kDataFile).AsStr(), ref saved)
+    store.Store s = store.Store(saved.AsStr(), ios.UnixTime(), own (string t) => {
+        if (!ios.WriteFile(ios.PathOf(kDataFile).AsStr(), t.AsStr())) {
+            print("okay: the data could not be saved")
+        }
+    })
+    return if (s.Joined()) Home(s) else Welcome(s)
+}
+
+// ---- the screens
+
+function Welcome(store.Store s) -> ios.View {
+    return ios.Screen("Welcome", own (ios.View screen) => {
+        ios.View column = ios.Column(16.0)
+        ios.Add(column, ios.Label("Welcome to Okay", ios.Style.Title))
+        ios.Add(column, ios.Label("Share what you're up to and follow people you like. Pick a name to start.", ios.Style.Body, ios.Color("secondaryLabel")))
+        ios.View name = ios.Field("Your name", "", false, own (ios.View _f) => {})
+        ios.View handle = ios.Field("Username", "", true, own (ios.View _f) => {})
+        ios.Add(column, name)
+        ios.Add(column, handle)
+        ios.View problem = ios.Label("", ios.Style.Detail, ios.Color("systemRed"))
+        ios.Add(column, problem)
+        ios.Add(column, ios.FilledButton("Get started", own (ios.View _b) => {
+            string bad = s.Join(ios.TextOf(name).AsStr(), ios.TextOf(handle).AsStr())
+            if (bad.Length() > 0) {
+                ios.SetText(problem, bad.AsStr())
+                return
+            }
+            ios.Restart()
+        }))
+        ios.Add(column, ios.Label("Your profile and posts are kept on this phone only.", ios.Style.Small, ios.Color("secondaryLabel")))
+        ios.Center(ios.Body(screen), column)
+    })
+}
+
+function Home(store.Store s) -> ios.View {
+    ios.View feed = PostScreen(s, "Home", "Nothing here yet. Follow someone in Search, or write a post.", own () => s.Home(), own (ios.View _s) => 0)
+    ios.BarButton(feed, "square.and.pencil", "New post", false, own (ios.View _b) => { Compose(s, feed, 0) })
+    ios.View saved = PostScreen(s, "Saved", "Posts you save show up here.", own () => s.Saved(), own (ios.View _s) => 0)
+    ios.View mine = ProfileScreen(s, s.Me().handle.AsStr())
+    List<ios.View> tabs = List<ios.View>()
+    tabs.Push(ios.Navigation(feed))
+    ios.TabItem(tabs[0], "Home", "house")
+    tabs.Push(ios.Navigation(SearchScreen(s)))
+    ios.TabItem(tabs[1], "Search", "magnifyingglass")
+    tabs.Push(ios.Navigation(saved))
+    ios.TabItem(tabs[2], "Saved", "bookmark")
+    tabs.Push(ios.Navigation(mine))
+    ios.TabItem(tabs[3], "Profile", "person")
+    return ios.Tabs(tabs)
+}
+
+// What a list shows now (shared by its handlers).
+class Shown {
+    public List<long> posts = List<long>()
+    public List<string> people = List<string>()
+    public string words = string("")
+}
+
+// How a list screen gets its posts and its top row (shared by its handlers).
+class Source {
+    public () => List<long> which
+    public (ios.View) => ios.View header
+    public string empty
+    public constructor(own () => List<long> posts, own (ios.View) => ios.View top, string_view nothing) {
+        which = posts
+        header = top
+        empty = string(nothing)
+    }
+}
+
+// A screen that is a list of posts: `header` makes a row above them (0 for none), and `empty` is said when there are none.
+function PostScreen(store.Store s, string_view title, string_view empty, own () => List<long> which, own (ios.View) => ios.View header) -> ios.View {
+    Shown shown = Shown()
+    Source source = Source(which, header, empty)
+    ios.View made = ios.Screen(title, own (ios.View screen) => {
+        ios.View list = ios.Lines(own () => 1 + shown.posts.Length() as long, own (long row) => {
+            if (row == 0) {
+                ios.View top = ios.Column(0.0)
+                ios.View edge = ios.Spacer()   // a row needs a height, also one with nothing in it
+                ios.Size(edge, 0.0, 1.0)
+                ios.Add(top, edge)
+                ios.View head = source.header(screen)
+                if (head != 0) {
+                    ios.Add(top, head)
+                }
+                if (shown.posts.Length() == 0) {
+                    ios.View note = ios.Centered(ios.Label(source.empty.AsStr(), ios.Style.Body, ios.Color("secondaryLabel")))
+                    ios.View around = ios.Column(0.0)
+                    ios.Inset(around, 40.0, 32.0, 40.0, 32.0)
+                    ios.Add(around, note)
+                    ios.Add(top, around)
+                }
+                return top
+            }
+            return PostRow(s, screen, shown.posts[(row - 1) as unsigned long])
+        }, own (long row) => {
+            if (row > 0) {
+                Open(s, screen, shown.posts[(row - 1) as unsigned long])
+            }
+        })
+        ios.OnPull(list, own () => { ios.Refresh(screen) })
+        ios.Attach(screen, "list", list)
+        ios.Fill(ios.Body(screen), list)
+    })
+    ios.OnAppear(made, own (ios.View screen) => {
+        shown.posts = source.which()
+        ios.Reload(ios.Attached(screen, "list"))
+    })
+    return made
+}
+
+function Open(store.Store s, ios.View from, long id) {
+    ios.View thread = PostScreen(s, "Post", "This post was removed.", own () => s.Thread(id), own (ios.View _s) => 0)
+    ios.BarButton(thread, "arrowshape.turn.up.left", "Reply", false, own (ios.View _b) => {
+        if (!(s.PostOf(id) is None)) {
+            Compose(s, thread, id)
+        }
+    })
+    ios.Push(from, thread)
+}
+
+function SearchScreen(store.Store s) -> ios.View {
+    Shown shown = Shown()
+    ios.View made = ios.Screen("Search", own (ios.View screen) => {
+        ios.View list = ios.Lines(own () => (shown.people.Length() + shown.posts.Length()) as long, own (long row) => {
+            unsigned long i = row as unsigned long
+            if (i < shown.people.Length()) {
+                return PersonRow(s, screen, shown.people[i].AsStr())
+            }
+            return PostRow(s, screen, shown.posts[i - shown.people.Length()])
+        }, own (long row) => {
+            unsigned long i = row as unsigned long
+            if (i < shown.people.Length()) {
+                ios.Push(screen, ProfileScreen(s, shown.people[i].AsStr()))
+            } else {
+                Open(s, screen, shown.posts[i - shown.people.Length()])
+            }
+        })
+        ios.Attach(screen, "list", list)
+        ios.View field = ios.Field("People, posts and #tags", "", true, own (ios.View f) => {
+            shown.words = ios.TextOf(f)
+            ios.Refresh(screen)
+        })
+        ios.View bar = ios.Column(0.0)
+        ios.Inset(bar, 8.0, 16.0, 8.0, 16.0)
+        ios.Add(bar, field)
+        ios.View column = ios.Column(0.0)
+        ios.Add(column, bar)
+        ios.Add(column, list)
+        ios.Fill(ios.Body(screen), column)
+    })
+    ios.OnAppear(made, own (ios.View screen) => {
+        shown.people = s.FindPeople(shown.words.AsStr())
+        shown.posts = s.Find(shown.words.AsStr())
+        ios.Reload(ios.Attached(screen, "list"))
+    })
+    return made
+}
+
+function ProfileScreen(store.Store s, string_view of) -> ios.View {
+    string handle = string(of)
+    string forPosts = string(of)
+    ios.View made = PostScreen(s, "Profile", "No posts yet.", own () => s.By(forPosts.AsStr()), own (ios.View screen) => {
+        model.Person p = s.PersonOf(handle.AsStr())
+        ios.View column = ios.Column(10.0)
+        ios.Inset(column, 16.0, 16.0, 16.0, 16.0)
+        ios.View top = ios.Row(12.0)
+        ios.Add(top, Avatar(p, 72.0))
+        ios.View names = ios.Column(2.0)
+        ios.Add(names, ios.Label(p.name.AsStr(), ios.Style.Title))
+        ios.Add(names, ios.Label($"@{p.handle}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel")))
+        ios.Add(top, names)
+        ios.Add(column, top)
+        if (p.bio.Length() > 0) {
+            ios.Add(column, ios.Label(p.bio.AsStr()))
+        }
+        if (s.IsMe(p.handle.AsStr())) {
+            ios.Add(column, ios.Label($"Following {s.FollowingCount()}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel")))
+            ios.Add(column, ios.FilledButton("Edit profile", own (ios.View _b) => { EditProfile(s, screen) }, true))
+        } else {
+            bool followed = p.followed
+            string who = string(p.handle.AsStr())
+            ios.Add(column, ios.FilledButton(if (followed) "Following" else "Follow", own (ios.View _b) => {
+                s.Follow(who.AsStr(), !followed)
+                ios.Refresh(screen)
+            }, followed))
+        }
+        return column
+    })
+    return made
+}
+
+// ---- rows
+
+function Avatar(model.Person p, double size) -> ios.View {
+    ios.View image = if (p.avatar.Length() > 0) ios.ImageFile(ios.PathOf(p.avatar.AsStr()).AsStr()) else 0
+    ios.View v = 0
+    if (image != 0) {
+        v = ios.Picture(image)
+    } else {
+        string first = string("?")
+        foreach (c in p.name.AsStr()) {
+            first = string("")
+            first.Push(c)
+            break
+        }
+        v = ios.Centered(ios.Label(first.AsStr().ToUpper().AsStr(), ios.Style.Heading, ios.Color("white")))
+        ios.Background(v, ios.Rgb(p.color as unsigned int))
+    }
+    ios.Size(v, size, size)
+    ios.Round(v, size / 2.0)
+    return v
+}
+
+function PersonRow(store.Store s, ios.View screen, string_view of) -> ios.View {
+    model.Person p = s.PersonOf(of)
+    ios.View row = ios.Row(12.0)
+    ios.Inset(row, 10.0, 16.0, 10.0, 16.0)
+    ios.Add(row, Avatar(p, 44.0))
+    ios.View names = ios.Column(2.0)
+    ios.Add(names, ios.Label(p.name.AsStr(), ios.Style.Heading))
+    ios.Add(names, ios.Label($"@{p.handle}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel")))
+    ios.Add(row, names)
+    bool followed = p.followed
+    string who = string(of)
+    ios.View button = ios.FilledButton(if (followed) "Following" else "Follow", own (ios.View _b) => {
+        s.Follow(who.AsStr(), !followed)
+        ios.Refresh(screen)
+    }, followed)
+    ios.Hug(button)
+    ios.Add(row, button)
+    return row
+}
+
+function PostRow(store.Store s, ios.View screen, long id) -> ios.View {
+    model.Post p = NoPost()
+    match (s.PostOf(id)) {
+        Has(found) => p = found.Copy()
+        None => {}
+    }
+    model.Person who = s.PersonOf(p.author.AsStr())
+    ios.View grey = ios.Color("secondaryLabel")
+    ios.View row = ios.Row(12.0, true)
+    ios.Inset(row, 12.0, 16.0, 4.0, 16.0)
+    ios.View face = Avatar(who, 44.0)
+    string author = string(p.author.AsStr())
+    ios.OnTap(face, own (ios.View _v) => { ios.Push(screen, ProfileScreen(s, author.AsStr())) })
+    ios.Add(row, face)
+
+    ios.View column = ios.Column(6.0)
+    ios.View line = ios.Row(6.0)
+    ios.View name = ios.Label(who.name.AsStr(), ios.Style.Heading, 0, 1)
+    ios.Add(line, name)
+    ios.Add(line, ios.Label($"@{who.handle} · {model.Ago(p.at, ios.UnixTime())}".AsStr(), ios.Style.Detail, grey, 1))
+    ios.Hug(name)
+    ios.Add(column, line)
+    if (p.text.Length() > 0) {
+        ios.Add(column, ios.Label(p.text.AsStr()))
+    }
+    if (p.photo.Length() > 0) {
+        ios.View image = ios.ImageFile(ios.PathOf(p.photo.AsStr()).AsStr())
+        if (image != 0) {
+            ios.View picture = ios.Picture(image)
+            ios.Size(picture, 0.0, 220.0)
+            ios.Round(picture, 14.0)
+            ios.Add(column, picture)
+        }
+    }
+
+    ios.View actions = ios.Row(20.0)
+    ios.Add(actions, ios.SymbolButton("bubble.left", Count(s.ReplyCount(id)).AsStr(), "Reply", grey, own (ios.View _b) => { Compose(s, screen, id) }))
+    long likes = p.likes + (if (p.liked) 1 else 0)
+    ios.Add(actions, ios.SymbolButton(if (p.liked) "heart.fill" else "heart", Count(likes).AsStr(), if (p.liked) "Unlike" else "Like",
+                                      if (p.liked) ios.Color("systemPink") else grey, own (ios.View _b) => {
+        s.Like(id)
+        ios.Refresh(screen)
+    }))
+    ios.Add(actions, ios.SymbolButton(if (p.saved) "bookmark.fill" else "bookmark", "", if (p.saved) "Unsave" else "Save",
+                                      if (p.saved) ios.Color("tint") else grey, own (ios.View _b) => {
+        s.Save(id)
+        ios.Refresh(screen)
+    }))
+    if (s.IsMe(p.author.AsStr())) {
+        ios.Add(actions, ios.SymbolButton("trash", "", "Delete", grey, own (ios.View _b) => {
+            ios.Ask(screen, "Delete this post?", "Its replies go too. This can't be undone.", "Delete", true, own () => {
+                foreach (photo in s.Remove(id)) {
+                    ios.RemoveFile(ios.PathOf(photo.AsStr()).AsStr())
+                }
+                ios.Refresh(screen)
+            })
+        }))
+    }
+    ios.Add(actions, ios.Spacer())
+    ios.Add(column, actions)
+    ios.Add(row, column)
+    return row
+}
+
+function Count(long n) -> string {
+    return if (n == 0) string("") else $"{n}"
+}
+function NoPost() -> model.Post {
+    return model.Post { id = 0, author = string(""), text = string(""), photo = string(""), at = 0, parent = 0, likes = 0,
+                        liked = false, saved = false }
+}
+
+// ---- writing
+
+// The photo picked in a sheet (0: none).
+class Picked {
+    public ios.View image = 0
+}
+// `image` kept in the app's folder under a new name, which it gives; "" when it could not be.
+function KeepPhoto(ios.View image, string_view kind) -> string {
+    string name = $"{kind}-{objc.String(objc.Send(objc.Send(objc.Class("NSUUID"), "UUID"), "UUIDString"))}.jpg"
+    return if (ios.SaveJpeg(image, ios.PathOf(name.AsStr()).AsStr())) name else string("")
+}
+
+// The sheet for a new post, or an answer to `parent`.
+function Compose(store.Store s, ios.View from, long parent) {
+    Picked picked = Picked()
+    ios.View sheet = ios.Screen(if (parent == 0) "New post" else "Reply", own (ios.View screen) => {
+        ios.View column = ios.Column(8.0)
+        if (parent != 0) {
+            match (s.PostOf(parent)) {
+                Has(p) => ios.Add(column, ios.Label($"Replying to @{p.author}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel")))
+                None => {}
+            }
+        }
+        ios.View left = ios.Label($"{model.kMaxPost}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel"))
+        ios.View editor = ios.Editor("", own (ios.View e) => {
+            long room = model.kMaxPost - model.CharacterCount(ios.TextOf(e).AsStr())
+            ios.SetText(left, $"{room}".AsStr())
+            ios.SetTextColor(left, ios.Color(if (room < 0) "systemRed" else "secondaryLabel"))
+        })
+        ios.SetLabel(editor, "Post text")
+        ios.Add(column, editor)
+        ios.View picture = ios.Picture(0)
+        ios.Size(picture, 0.0, 140.0)
+        ios.Round(picture, 14.0)
+        ios.Hide(picture, true)
+        ios.Add(column, picture)
+        ios.View tools = ios.Row(12.0)
+        ios.Add(tools, ios.SymbolButton("photo", "", "Add a photo", ios.Color("tint"), own (ios.View _b) => {
+            ios.PickPhoto(screen, own (ios.View image) => {
+                objc.Release(picked.image)
+                picked.image = objc.Retain(ios.Shrink(image, 1600.0))
+                ios.SetPicture(picture, picked.image)
+                ios.Hide(picture, false)
+            })
+        }))
+        ios.Add(tools, ios.Spacer())
+        ios.Add(tools, left)
+        ios.Add(column, tools)
+        ios.FillAboveKeyboard(ios.Body(screen), column, 16.0)
+        ios.BarText(screen, "Cancel", true, false, own (ios.View _b) => {
+            objc.Release(picked.image)
+            picked.image = 0
+            ios.Dismiss(screen, own () => {})
+        })
+        ios.BarText(screen, "Post", false, true, own (ios.View _b) => {
+            string words = ios.TextOf(editor)
+            if (model.CharacterCount(words.AsStr().Trim()) > model.kMaxPost) {
+                ios.Ask(screen, "Too long", "A post has up to 500 characters.", "", false, own () => {})
+                return
+            }
+            if (words.AsStr().Trim().length == 0 && picked.image == 0) {
+                ios.Ask(screen, "Nothing to post", "Write something or add a photo.", "", false, own () => {})
+                return
+            }
+            string photo = if (picked.image != 0) KeepPhoto(picked.image, "post") else string("")
+            if (picked.image != 0 && photo.Length() == 0) {
+                ios.Ask(screen, "The photo wasn't saved", "Your phone may be full. Free some space and try again.", "", false, own () => {})
+                return
+            }
+            if (s.Add(words.AsStr(), photo.AsStr(), parent, ios.UnixTime()) == 0) {
+                ios.RemoveFile(ios.PathOf(photo.AsStr()).AsStr())
+                ios.Ask(screen, "Not posted", "The post you're answering was removed.", "", false, own () => {})
+                return
+            }
+            objc.Release(picked.image)
+            picked.image = 0
+            ios.Dismiss(screen, own () => { ios.Refresh(from) })
+        })
+        ios.Focus(editor)
+    })
+    ios.Present(from, ios.Navigation(sheet))
+}
+
+function EditProfile(store.Store s, ios.View from) {
+    Picked picked = Picked()
+    ios.View sheet = ios.Screen("Edit profile", own (ios.View screen) => {
+        model.Person me = s.Me()
+        string before = string(me.avatar.AsStr())
+        ios.View column = ios.Column(14.0)
+        ios.View name = ios.Field("Your name", me.name.AsStr(), false, own (ios.View _f) => {})
+        ios.View bio = ios.Field("Bio", me.bio.AsStr(), false, own (ios.View _f) => {})
+        ios.View row = ios.Row(14.0)
+        ios.View face = ios.Picture(if (before.Length() > 0) ios.ImageFile(ios.PathOf(before.AsStr()).AsStr()) else 0)
+        ios.Background(face, ios.Rgb(me.color as unsigned int))
+        ios.Size(face, 72.0, 72.0)
+        ios.Round(face, 36.0)
+        ios.Add(row, face)
+        ios.Add(row, ios.Button("Choose photo", own (ios.View _b) => {
+            ios.PickPhoto(screen, own (ios.View image) => {
+                objc.Release(picked.image)
+                picked.image = objc.Retain(ios.Shrink(image, 400.0))
+                ios.SetPicture(face, picked.image)
+            })
+        }))
+        ios.Add(row, ios.Spacer())
+        ios.Add(column, row)
+        ios.Add(column, name)
+        ios.Add(column, bio)
+        ios.View problem = ios.Label("", ios.Style.Detail, ios.Color("systemRed"))
+        ios.Add(column, problem)
+        ios.Add(column, ios.Spacer())
+        ios.FillAboveKeyboard(ios.Body(screen), column, 16.0)
+        ios.BarText(screen, "Cancel", true, false, own (ios.View _b) => {
+            objc.Release(picked.image)
+            picked.image = 0
+            ios.Dismiss(screen, own () => {})
+        })
+        ios.BarText(screen, "Save", false, true, own (ios.View _b) => {
+            string photo = if (picked.image != 0) KeepPhoto(picked.image, "face") else string("")
+            bool changed = photo.Length() > 0
+            string bad = s.EditMe(ios.TextOf(name).AsStr(), ios.TextOf(bio).AsStr(), if (changed) photo.AsStr() else before.AsStr())
+            if (bad.Length() > 0) {
+                if (changed) {
+                    ios.RemoveFile(ios.PathOf(photo.AsStr()).AsStr())
+                }
+                ios.SetText(problem, bad.AsStr())
+                return
+            }
+            if (changed && before.Length() > 0) {
+                ios.RemoveFile(ios.PathOf(before.AsStr()).AsStr())
+            }
+            objc.Release(picked.image)
+            picked.image = 0
+            ios.Dismiss(screen, own () => { ios.Refresh(from) })
+        })
+    })
+    ios.Present(from, ios.Navigation(sheet))
+}

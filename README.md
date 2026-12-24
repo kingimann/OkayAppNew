@@ -1,0 +1,32 @@
+# Okay
+
+A small social app for iPhone, written entirely in [OkayScript](https://github.com/kingimann/okayscript): a native app
+made of Apple's own controls, with no web view and no Swift.
+
+You pick a name and a username, then write posts with text and a photo, reply, like, save, search, follow people and edit
+your profile. **For now everything stays on the phone.** The four people in the feed are examples; posts reach nobody else
+until the app has a server.
+
+| File | What it is |
+|---|---|
+| `src/main.okay` | starts the app |
+| `src/screens.okay` | the screens |
+| `src/store.okay`, `src/model.okay` | the data and its rules: the only part a server has to replace |
+| `tests/store_test.okay` | tests of those rules, run on a computer |
+| `tests/tour.okay` | the app using itself in the iPhone simulator |
+| `ios/` | `Info.plist`, and the script that makes `Okay.app` |
+
+## Build it
+
+The compiler runs on Linux; the last step needs a Mac with Xcode, because only Apple's linker makes iPhone apps. GitHub does
+both on every push (the "iPhone app" workflow), runs the app in a simulator and keeps screenshots.
+
+```sh
+okayscript test tests                                                  # the rules
+okayscript build src/main.okay --target ios-sim-arm64 -o build/okay.o  # Linux
+ios/app.sh simulator build/okay.o                                      # Mac: makes build/Okay.app
+xcrun simctl install booted build/Okay.app
+xcrun simctl launch booted app.okay.social
+```
+
+For a real phone use `--target ios-arm64` and `ios/app.sh phone`; the app must then be signed with your Apple account.

@@ -1,0 +1,7 @@
+[project]
+name = "okay_social"
+version = "0.1.0"
+kind = "cli"
+main = "src/main.okay"
+
+[dependencies]

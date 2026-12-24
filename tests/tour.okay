@@ -1,0 +1,133 @@
+module tour
+import okay.ios
+import okay.ios.objc
+import screens
+
+// The whole app, using itself: started in the simulator in place of the app (tests/simulator.sh), it fills in and presses
+// the app's own controls, checks what the screen then says, and prints "SHOT name" when a picture is worth taking. It ends
+// with "TOUR PASSED", or with "TOUR FAILED" and why.
+
+long step = 0
+
+export "C" function main(int argc, ptr<ptr<unsigned char>> argv) -> int {
+    return ios.Start(argc, argv, own () => {
+        if (step == 0) {
+            step = 1
+            Next()
+        }
+        return screens.Root()
+    })
+}
+
+function Next() {
+    ios.After(4.0, own () => {
+        long now = step
+        step = now + 1
+        string bad = Do(now)
+        if (bad.Length() > 0) {
+            print($"SHOT failed")
+            print($"TOUR FAILED at step {now}: {bad}")
+            return
+        }
+        if (now == 13) {
+            print("TOUR PASSED")
+            return
+        }
+        Next()
+    })
+}
+
+function Need(string_view label) -> string {
+    return if (ios.Find(ios.Window(), label) != 0) string("") else $"nothing on the screen says \"{label}\""
+}
+function Press(string_view label) -> string {
+    ios.View v = ios.Find(ios.Window(), label)
+    // a button's text is found as the label inside it: go up to the control
+    while (v != 0 && !objc.Is(v, "isKindOfClass:", objc.Class("UIControl"))) {
+        v = objc.Send(v, "superview")
+    }
+    if (v == 0) {
+        return $"no control \"{label}\" to press"
+    }
+    objc.Send(v, "sendActionsForControlEvents:", 1 << 6)
+    return string("")
+}
+function Type(string_view into, string_view text) -> string {
+    ios.View v = ios.Find(ios.Window(), into)
+    if (v == 0) {
+        return $"nowhere to type \"{into}\""
+    }
+    ios.Focus(v)
+    objc.Send(v, "insertText:", objc.Text(text))
+    return string("")
+}
+// The visible screen's bar button on the right.
+function PressBar(ios.View bars) -> string {
+    ios.View item = objc.Send(objc.Send(objc.Send(bars, "topViewController"), "navigationItem"), "rightBarButtonItem")
+    if (item == 0) {
+        return string("no bar button")
+    }
+    objc.Send(objc.Send(item, "target"), "fire:", item)
+    return string("")
+}
+function Tabs() -> ios.View {
+    return objc.Send(ios.Window(), "rootViewController")
+}
+function ShowTab(long i) {
+    objc.Send(Tabs(), "setSelectedIndex:", i)
+}
+// The first of the problems.
+function Both(string a, string b) -> string {
+    return if (a.Length() > 0) string(a.AsStr()) else string(b.AsStr())
+}
+
+function Do(long now) -> string {
+    switch (now) {
+        case 1:
+            print("SHOT 1-welcome")
+            return Press("Get started")
+        case 2:
+            string asked = Need("Write your name (up to 40 characters).")
+            string name = Type("Your name", "Sam Rivers")
+            string handle = Type("Username", "sam")
+            return Both(asked, Both(name, handle))
+        case 3:
+            return Press("Get started")
+        case 4:
+            print("SHOT 2-home")
+            return Need("Mara Lind")
+        case 5:
+            return PressBar(objc.Send(Tabs(), "selectedViewController"))
+        case 6:
+            string typed = Type("Post text", "My first post, from an app written in OkayScript! #hello")
+            print("SHOT 3-compose")
+            return typed
+        case 7:
+            return PressBar(objc.Send(Tabs(), "presentedViewController"))
+        case 8:
+            print("SHOT 4-posted")
+            string mine = Need("My first post, from an app written in OkayScript! #hello")
+            return Both(mine, Press("Like"))
+        case 9:
+            string liked = Need("Unlike")
+            string saved = Press("Save")
+            ShowTab(1)
+            return Both(liked, saved)
+        case 10:
+            string typed = Type("People, posts and #tags", "sourdough")
+            return typed
+        case 11:
+            print("SHOT 5-search")
+            string found = Need("Rye sourdough, day three. The starter finally smells like apples instead of regret. #baking")
+            ShowTab(2)
+            return found
+        case 12:
+            print("SHOT 6-saved")
+            string kept = Need("My first post, from an app written in OkayScript! #hello")
+            ShowTab(3)
+            return kept
+        default:
+            print("SHOT 7-profile")
+            return Need("Edit profile")
+    }
+}

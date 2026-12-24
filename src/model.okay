@@ -1,0 +1,77 @@
+module model
+import okay.json
+
+// What the app knows: people, their posts, and which of them is the person holding the phone.
+
+public struct Person : json.Fields, Copying {
+    public string handle       // without '@'; one per person, and what a post names its author by
+    public string name
+    public string bio
+    public string avatar       // a picture's file name in the app's folder, or "" for a coloured initial
+    public long color          // 0xRRGGBB
+    public bool followed       // by me
+}
+
+public struct Post : json.Fields, Copying {
+    public long id
+    public string author       // a handle
+    public string text
+    public string photo        // a file name, or ""
+    public long at             // seconds since 1970
+    public long parent         // the post this one answers, or 0
+    public long likes          // from other people
+    public bool liked          // by me
+    public bool saved          // by me
+}
+
+public struct World : json.Fields {
+    public string me           // my handle, "" before I joined
+    public long nextId
+    public List<Person> people
+    public List<Post> posts    // oldest first
+}
+
+public const long kMaxPost = 500
+public const long kMaxBio = 160
+public const long kMaxName = 40
+
+// Why `handle` cannot be used, in words, or "".
+public function HandleProblem(string_view handle) -> string {
+    if (handle.length < 3 || handle.length > 20) {
+        return string("A username has 3 to 20 characters.")
+    }
+    for (unsigned long i = 0; i < handle.length; i++) {
+        unsigned char c = handle[i]
+        if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95)) {
+            return string("Use only small letters, digits and _ in a username.")
+        }
+    }
+    return string("")
+}
+
+// How long ago `at` was, short: "now", "5m", "3h", "2d", "7w".
+public function Ago(long at, long now) -> string {
+    long s = now - at
+    if (s < 60) {
+        return string("now")
+    }
+    if (s < 3600) {
+        return $"{s / 60}m"
+    }
+    if (s < 86400) {
+        return $"{s / 3600}h"
+    }
+    if (s < 604800) {
+        return $"{s / 86400}d"
+    }
+    return $"{s / 604800}w"
+}
+
+// How many characters a person would count in `s`.
+public function CharacterCount(string_view s) -> long {
+    long n = 0
+    foreach (_c in s) {
+        n++
+    }
+    return n
+}

@@ -1,0 +1,56 @@
+name: iPhone app
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # the OkayScript branch with the iPhone target
+  OKAYSCRIPT_BRANCH: claude/serene-darwin-446zni
+jobs:
+  build:
+    name: Tests and object files
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get OkayScript
+        run: git clone --depth 1 --branch "$OKAYSCRIPT_BRANCH" https://github.com/kingimann/okayscript OkayScript
+      - name: Build the compiler
+        run: bash OkayScript/okayscript/native/build.sh --compiler-only
+      - name: Test and compile
+        run: |
+          ok=OkayScript/okayscript/native/build/okayscript
+          mkdir -p build
+          $ok test tests
+          $ok build src/main.okay --target ios-sim-arm64 -o build/app-sim.o
+          $ok build src/main.okay --target ios-arm64 -o build/app-phone.o
+          $ok build tests/tour.okay --target ios-sim-arm64 -o build/tour.o
+      - uses: actions/upload-artifact@v4
+        with:
+          name: objects
+          path: build/*.o
+  simulator:
+    name: Run in the iPhone simulator
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: objects
+          path: build
+      - name: Link for a phone (unsigned)
+        run: ios/app.sh phone build/app-phone.o
+      - name: Tour
+        run: tests/simulator.sh build/tour.o build/app-sim.o
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: build/shots

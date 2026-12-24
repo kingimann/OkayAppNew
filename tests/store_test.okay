@@ -1,0 +1,102 @@
+module store_test
+import okay.test
+import model
+import store
+
+// The store's rules, run on the computer: `okayscript test`.
+
+class Disk {
+    public string text = string("")
+}
+function NewStore(Disk disk) -> store.Store {
+    return store.Store(disk.text.AsStr(), 1000000, own (string t) => { disk.text = string(t.AsStr()) })
+}
+
+@test
+function JoiningChecksNameAndHandle() {
+    store.Store s = NewStore(Disk())
+    test.True(!s.Joined())
+    test.Equal(s.Join(" ", "ann").AsStr(), "Write your name (up to 40 characters).")
+    test.Equal(s.Join("Ann", "Ann").AsStr(), "Use only small letters, digits and _ in a username.")
+    test.Equal(s.Join("Ann", "an").AsStr(), "A username has 3 to 20 characters.")
+    test.Equal(s.Join("Ann", "jonas").AsStr(), "That username is taken.")
+    test.True(!s.Joined())
+    test.Equal(s.Join(" Ann ", "ann").AsStr(), "")
+    test.Equal(s.Me().name.AsStr(), "Ann")
+}
+
+@test
+function PostsAreKeptAndReadAgain() {
+    Disk disk = Disk()
+    store.Store s = NewStore(disk)
+    test.Equal(s.Add("too early", "", 0, 1), 0)   // not joined
+    s.Join("Ann", "ann")
+    test.Equal(s.Add("   ", "", 0, 1), 0)
+    test.Equal(s.Add("x".Repeat(501).AsStr(), "", 0, 1), 0)
+    test.Equal(s.Add("answer", "", 999, 1), 0)
+    long id = s.Add(" Hej \"världen\" 🌊 ", "p.jpg", 0, 1000001)
+    test.Equal(id, 100)
+    store.Store again = NewStore(disk)
+    test.True(again.IsMe("ann"))
+    test.Equal(again.Home()[0], id)
+    match (again.PostOf(id)) {
+        Has(p) => {
+            test.Equal(p.text.AsStr(), "Hej \"världen\" 🌊")
+            test.Equal(p.photo.AsStr(), "p.jpg")
+        }
+        None => test.True(false)
+    }
+}
+
+@test
+function RemovingTakesTheAnswersToo() {
+    store.Store s = NewStore(Disk())
+    s.Join("Ann", "ann")
+    long top = s.Add("top", "a.jpg", 0, 1)
+    long answer = s.Add("answer", "b.jpg", top, 2)
+    s.Add("deeper", "", answer, 3)
+    test.Equal(s.ReplyCount(top), 1)
+    test.Equal(s.Remove(1).Length(), 0)   // someone else's
+    test.True(!(s.PostOf(1) is None))
+    test.Equal(s.Remove(top).Join(",").AsStr(), "a.jpg,b.jpg")
+    test.Equal(s.Thread(top).Length(), 0)
+    test.True(s.PostOf(answer) is None)
+    test.Equal(s.By("ann").Length(), 0)
+}
+
+@test
+function FollowingLikingSavingAndFinding() {
+    store.Store s = NewStore(Disk())
+    s.Join("Ann", "ann")
+    test.Equal(s.FollowingCount(), 3)
+    test.Equal(s.Home().Length(), 3)
+    s.Follow("tidepool", true)
+    test.Equal(s.Home().Length(), 4)
+    s.Follow("ann", true)   // not myself
+    test.Equal(s.FollowingCount(), 4)
+    s.Like(1)
+    s.Save(4)
+    test.Equal(s.Saved().Length(), 1)
+    s.Save(4)
+    test.Equal(s.Saved().Length(), 0)
+    test.Equal(s.Find("SOURDOUGH")[0], 3)
+    test.Equal(s.Find(" ").Length(), 0)
+    test.Equal(s.FindPeople("@mar")[0].AsStr(), "mara_bakes")
+    test.Equal(s.FindPeople("").Length(), 4)
+}
+
+@test
+function DamagedDataStartsAgain() {
+    Disk disk = Disk()
+    disk.text = string("{\"me\": 5")
+    test.True(!NewStore(disk).Joined())
+}
+
+@test
+function TimesAreShort() {
+    test.Equal(model.Ago(100, 90).AsStr(), "now")
+    test.Equal(model.Ago(0, 3599).AsStr(), "59m")
+    test.Equal(model.Ago(0, 86399).AsStr(), "23h")
+    test.Equal(model.Ago(0, 604799).AsStr(), "6d")
+    test.Equal(model.Ago(0, 1209600).AsStr(), "2w")
+}

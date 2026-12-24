@@ -1,0 +1,9 @@
+module main
+import okay.ios
+import screens
+
+// Okay: a small social app for iPhone, all of it in OkayScript.
+
+export "C" function main(int argc, ptr<ptr<unsigned char>> argv) -> int {
+    return ios.Start(argc, argv, own () => screens.Root())
+}
