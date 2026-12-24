@@ -67,7 +67,7 @@ public function Ago(long at, long now) -> string {
     return $"{s / 604800}w"
 }
 
-// How many characters a person would count in `s`.
+// How many characters (Unicode code points: some emoji are several) `s` has.
 public function CharacterCount(string_view s) -> long {
     long n = 0
     foreach (_c in s) {

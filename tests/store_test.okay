@@ -7,9 +7,27 @@ import store
 
 class Disk {
     public string text = string("")
+    public bool full = false
 }
 function NewStore(Disk disk) -> store.Store {
-    return store.Store(disk.text.AsStr(), 1000000, own (string t) => { disk.text = string(t.AsStr()) })
+    return store.Store(disk.text.AsStr(), 1000000, own (string t) => {
+        if (!disk.full) {
+            disk.text = string(t.AsStr())
+        }
+        return !disk.full
+    })
+}
+
+function Add(store.Store s, string_view text, string_view photo, long parent, long now) -> long {
+    string problem = string("")
+    long id = s.Add(text, photo, parent, now, ref problem)
+    test.Equal(id == 0, problem.Length() > 0)
+    return id
+}
+function Remove(store.Store s, long id) -> string {
+    List<string> photos = List<string>()
+    test.True(s.Remove(id, ref photos))
+    return photos.Join(",")
 }
 
 @test
@@ -29,12 +47,12 @@ function JoiningChecksNameAndHandle() {
 function PostsAreKeptAndReadAgain() {
     Disk disk = Disk()
     store.Store s = NewStore(disk)
-    test.Equal(s.Add("too early", "", 0, 1), 0)   // not joined
+    test.Equal(Add(s, "too early", "", 0, 1), 0)   // not joined
     s.Join("Ann", "ann")
-    test.Equal(s.Add("   ", "", 0, 1), 0)
-    test.Equal(s.Add("x".Repeat(501).AsStr(), "", 0, 1), 0)
-    test.Equal(s.Add("answer", "", 999, 1), 0)
-    long id = s.Add(" Hej \"världen\" 🌊 ", "p.jpg", 0, 1000001)
+    test.Equal(Add(s, "   ", "", 0, 1), 0)
+    test.Equal(Add(s, "x".Repeat(501).AsStr(), "", 0, 1), 0)
+    test.Equal(Add(s, "answer", "", 999, 1), 0)
+    long id = Add(s, " Hej \"världen\" 🌊 ", "p.jpg", 0, 1000001)
     test.Equal(id, 100)
     store.Store again = NewStore(disk)
     test.True(again.IsMe("ann"))
@@ -52,16 +70,20 @@ function PostsAreKeptAndReadAgain() {
 function RemovingTakesTheAnswersToo() {
     store.Store s = NewStore(Disk())
     s.Join("Ann", "ann")
-    long top = s.Add("top", "a.jpg", 0, 1)
-    long answer = s.Add("answer", "b.jpg", top, 2)
-    s.Add("deeper", "", answer, 3)
+    long top = Add(s, "top", "a.jpg", 0, 1)
+    long answer = Add(s, "answer", "b.jpg", top, 2)
+    Add(s, "deeper", "", answer, 3)
     test.Equal(s.ReplyCount(top), 1)
-    test.Equal(s.Remove(1).Length(), 0)   // someone else's
+    test.Equal(Remove(s, 1).Length(), 0)   // someone else's
     test.True(!(s.PostOf(1) is None))
-    test.Equal(s.Remove(top).Join(",").AsStr(), "a.jpg,b.jpg")
+    test.Equal(Remove(s, top).AsStr(), "a.jpg,b.jpg")
     test.Equal(s.Thread(top).Length(), 0)
     test.True(s.PostOf(answer) is None)
     test.Equal(s.By("ann").Length(), 0)
+}
+
+function Liked(store.Store s, long id) -> bool {
+    return if (s.PostOf(id) is Has(p)) p.liked else false
 }
 
 @test
@@ -74,22 +96,94 @@ function FollowingLikingSavingAndFinding() {
     test.Equal(s.Home().Length(), 4)
     s.Follow("ann", true)   // not myself
     test.Equal(s.FollowingCount(), 4)
-    s.Like(1)
-    s.Save(4)
+    test.True(s.SetLiked(1, true))
+    test.True(Liked(s, 1))
+    test.True(s.SetLiked(1, false))
+    test.True(!Liked(s, 1))
+    s.SetSaved(4, true)
     test.Equal(s.Saved().Length(), 1)
-    s.Save(4)
+    s.SetSaved(4, false)
     test.Equal(s.Saved().Length(), 0)
     test.Equal(s.Find("SOURDOUGH")[0], 3)
     test.Equal(s.Find(" ").Length(), 0)
     test.Equal(s.FindPeople("@mar")[0].AsStr(), "mara_bakes")
     test.Equal(s.FindPeople("").Length(), 4)
+    Add(s, "ÅNGSTRÖM", "", 0, 5)
+    test.Equal(s.Find("ångström").Length(), 1)
+    s.Follow("tidepool", false)
+    test.Equal(s.FollowingCount(), 3)
 }
 
 @test
-function DamagedDataStartsAgain() {
+function EveryChangeIsKept() {
+    Disk disk = Disk()
+    store.Store s = NewStore(disk)
+    s.Join("Ann", "ann")
+    long id = Add(s, "mine", "", 0, 1)
+    s.SetLiked(1, true)
+    s.SetSaved(2, true)
+    s.Follow("tidepool", true)
+    test.Equal(s.EditMe("Ann B", " Hello ", "face.jpg").AsStr(), "")
+    store.Store again = NewStore(disk)
+    test.True(Liked(again, 1))
+    test.Equal(again.Saved()[0], 2)
+    test.Equal(again.FollowingCount(), 4)
+    test.Equal(again.Me().name.AsStr(), "Ann B")
+    test.Equal(again.Me().bio.AsStr(), "Hello")
+    test.Equal(again.Me().avatar.AsStr(), "face.jpg")
+    test.True(!(again.PostOf(id) is None))
+    string _photos = Remove(again, id)
+    test.True(NewStore(disk).PostOf(id) is None)
+}
+
+@test
+function WhatCannotBeKeptIsUndone() {
+    Disk disk = Disk()
+    store.Store s = NewStore(disk)
+    disk.full = true
+    test.Equal(s.Join("Ann", "ann").AsStr(), store.kNotSaved)
+    test.True(!s.Joined())
+    disk.full = false
+    s.Join("Ann", "ann")
+    long id = Add(s, "mine", "p.jpg", 0, 1)
+    disk.full = true
+    test.Equal(Add(s, "lost", "", 0, 2), 0)
+    test.True(!s.SetLiked(1, true))
+    test.True(!Liked(s, 1))
+    List<string> photos = List<string>()
+    test.True(!s.Remove(id, ref photos))
+    test.Equal(photos.Length(), 0)
+    test.True(!(s.PostOf(id) is None))
+    test.Equal(s.EditMe("Other", "", "").AsStr(), store.kNotSaved)
+    test.Equal(s.Me().name.AsStr(), "Ann")
+}
+
+@test
+function AThreadHasWhatIsAboveAndAllBelow() {
+    store.Store s = NewStore(Disk())
+    s.Join("Ann", "ann")
+    long deep = Add(s, "answer to the answer", "", 4, 9)   // 3 is answered by 4
+    Add(s, "something else", "", 0, 10)
+    test.Equal(Ids(s.Thread(3)).AsStr(), $"3 4 {deep}".AsStr())
+    test.Equal(Ids(s.Thread(deep)).AsStr(), $"3 4 {deep}".AsStr())
+    test.Equal(s.By("ann").Length(), 2)
+}
+function Ids(List<long> ids) -> string {
+    string out = string("")
+    foreach (id in ids) {
+        out = if (out.Length() == 0) $"{id}" else $"{out} {id}"
+    }
+    return out
+}
+
+@test
+function DamagedDataIsTold() {
     Disk disk = Disk()
     disk.text = string("{\"me\": 5")
-    test.True(!NewStore(disk).Joined())
+    store.Store s = NewStore(disk)
+    test.True(s.WasDamaged() && !s.Joined())
+    test.Equal(disk.text.AsStr(), "{\"me\": 5")   // untouched until the person changes something
+    test.True(!NewStore(Disk()).WasDamaged())
 }
 
 @test

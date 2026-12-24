@@ -1,32 +1,52 @@
 module store
 import model
 import okay.json
-import okay.text
+import okay.unicode.chars
 
-// Everything the screens read and change. The data lives in one JSON text that the owner of the Store writes to the phone
-// (`onChange`), so a server can take its place later without the screens changing: they only call what is here.
+// Everything the screens read and change. The data lives in one JSON text that the owner of the Store keeps (`keep`, false
+// when it could not). A change that could not be kept is undone, so what the screens show is always what is saved.
+
+public const string_view kNotSaved = "That couldn't be saved. Your phone may be full: free some space and try again."
 
 public class Store {
     internal model.World w
     internal List<Hook> hooks
+    internal string kept       // the text `keep` took last
+    internal bool damaged
 
-    // The world in `saved` (what `onChange` was given last time), or a new one with the example people when it is "" or
-    // cannot be read.
-    public constructor(string_view saved, long now, own (string) => void onChange) {
+    // The world in `saved` (what `keep` was given last time), or a new one with the example people when it is "" or cannot
+    // be read (WasDamaged: keep a copy of it before changing anything).
+    public constructor(string_view saved, long now, own (string) => bool keep) {
         w = Examples(now)
         hooks = List<Hook>()
-        hooks.Push(Hook { run = onChange })
+        hooks.Push(Hook { run = keep })
+        damaged = false
         if (saved.length > 0) {
             try {
                 w = try json.Read<model.World>(saved)
             } catch (json.ReadError e) {
-                print($"okay: the saved data could not be read: {json.Describe(e).AsStr()}")
+                damaged = true
             }
         }
+        kept = json.Write(w)
+    }
+    public function WasDamaged(this) -> bool {
+        return damaged
     }
 
-    internal function Changed(this) {
-        hooks[0].run(json.Write(w))
+    // Keeps the world as it is now; when that fails, puts back the one kept before.
+    internal function Changed(this) -> bool {
+        string now = json.Write(w)
+        if (hooks[0].run(string(now.AsStr()))) {
+            kept = now
+            return true
+        }
+        try {
+            w = try json.Read<model.World>(kept.AsStr())
+        } catch (json.ReadError e) {
+            panic("the store cannot read what it wrote")
+        }
+        return false
     }
 
     // ---- people
@@ -71,8 +91,7 @@ public class Store {
         }
         w.people.Push(NewPerson(handle, n.AsStr(), "", 0x5B5BD6))
         w.me = string(handle)
-        Changed()
-        return string("")
+        return if (Changed()) string("") else string(kNotSaved)
     }
     // My name, bio and picture ("" keeps the coloured initial). The reason when that cannot be, else "".
     public function EditMe(this, string_view name, string_view bio, string_view avatar) -> string {
@@ -80,7 +99,8 @@ public class Store {
         if (n.Length() == 0 || model.CharacterCount(n.AsStr()) > model.kMaxName) {
             return string("Write your name (up to 40 characters).")
         }
-        if (model.CharacterCount(bio) > model.kMaxBio) {
+        string b = string(bio.Trim())
+        if (model.CharacterCount(b.AsStr()) > model.kMaxBio) {
             return string("A bio has up to 160 characters.")
         }
         long i = PersonAt(w.me.AsStr())
@@ -89,17 +109,18 @@ public class Store {
         }
         ref model.Person p = w.people.At(i as unsigned long)
         p.name = n
-        p.bio = string(bio.Trim())
+        p.bio = b
         p.avatar = string(avatar)
-        Changed()
-        return string("")
+        return if (Changed()) string("") else string(kNotSaved)
     }
-    public function Follow(this, string_view handle, bool on) {
+    // Follow, SetLiked, SetSaved and Remove answer false when the change could not be kept.
+    public function Follow(this, string_view handle, bool on) -> bool {
         long i = PersonAt(handle)
-        if (i >= 0 && !IsMe(handle)) {
-            w.people.At(i as unsigned long).followed = on
-            Changed()
+        if (i < 0 || IsMe(handle)) {
+            return true
         }
+        w.people.At(i as unsigned long).followed = on
+        return Changed()
     }
     public function FollowingCount(this) -> long {
         long n = 0
@@ -128,27 +149,38 @@ public class Store {
         }
         return w.posts[i as unsigned long].Copy()
     }
-    // A new post of mine (an answer to `parent` when that is not 0); its id, or 0 when it has nothing in it, is too long
-    // or answers a post that is gone.
-    public function Add(this, string_view text, string_view photo, long parent, long now) -> long {
+    // A new post of mine (an answer to `parent` when that is not 0); its id, or 0 and the reason in `problem`.
+    public function Add(this, string_view text, string_view photo, long parent, long now, ref string problem) -> long {
         string_view t = text.Trim()
-        if (!Joined() || (t.length == 0 && photo.length == 0) || model.CharacterCount(t) > model.kMaxPost ||
-            (parent != 0 && PostAt(parent) < 0)) {
+        problem = string("")
+        if (!Joined()) {
+            problem = string("Join first.")
+        } else if (t.length == 0 && photo.length == 0) {
+            problem = string("Write something or add a photo.")
+        } else if (model.CharacterCount(t) > model.kMaxPost) {
+            problem = string("A post has up to 500 characters.")
+        } else if (parent != 0 && PostAt(parent) < 0) {
+            problem = string("The post you're answering was removed.")
+        }
+        if (problem.Length() > 0) {
             return 0
         }
         long id = w.nextId
         w.nextId = id + 1
         model.Post made = NewPost(id, w.me.AsStr(), t, photo, now, parent, 0)
         w.posts.Push(made)
-        Changed()
+        if (!Changed()) {
+            problem = string(kNotSaved)
+            return 0
+        }
         return id
     }
-    // My post taken away with every answer under it; the photos' file names, for the caller to remove.
-    public function Remove(this, long id) -> List<string> {
-        List<string> photos = List<string>()
+    // My post taken away with every answer under it. `photos` gets their file names, for the caller to remove.
+    public function Remove(this, long id, ref List<string> photos) -> bool {
+        photos = List<string>()
         long at = PostAt(id)
         if (at < 0 || !IsMe(w.posts[at as unsigned long].author.AsStr())) {
-            return photos
+            return true
         }
         List<long> gone = List<long>()
         gone.Push(id)
@@ -168,24 +200,27 @@ public class Store {
             }
             w.posts.RemoveAt(i)
         }
-        Changed()
-        return photos
-    }
-    public function Like(this, long id) {
-        long i = PostAt(id)
-        if (i >= 0) {
-            bool on = !w.posts[i as unsigned long].liked
-            w.posts.At(i as unsigned long).liked = on
-            Changed()
+        if (!Changed()) {
+            photos = List<string>()
+            return false
         }
+        return true
     }
-    public function Save(this, long id) {
+    public function SetLiked(this, long id, bool on) -> bool {
         long i = PostAt(id)
-        if (i >= 0) {
-            bool on = !w.posts[i as unsigned long].saved
-            w.posts.At(i as unsigned long).saved = on
-            Changed()
+        if (i < 0) {
+            return true
         }
+        w.posts.At(i as unsigned long).liked = on
+        return Changed()
+    }
+    public function SetSaved(this, long id, bool on) -> bool {
+        long i = PostAt(id)
+        if (i < 0) {
+            return true
+        }
+        w.posts.At(i as unsigned long).saved = on
+        return Changed()
     }
     public function ReplyCount(this, long id) -> long {
         long n = 0
@@ -210,11 +245,12 @@ public class Store {
         }
         return out
     }
+    // Everything of one person's, their answers too.
     public function By(this, string_view handle) -> List<long> {
         List<long> out = List<long>()
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
             model.Post p = w.posts[k - 1].Copy()
-            if (p.parent == 0 && p.author.AsStr() == handle) {
+            if (p.author.AsStr() == handle) {
                 out.Push(p.id)
             }
         }
@@ -230,15 +266,23 @@ public class Store {
         }
         return out
     }
-    // The post and its answers, oldest first; empty when it is gone.
+    // What the post answers (and what that answers, first the first), the post, then every answer under it, oldest first;
+    // empty when it is gone.
     public function Thread(this, long id) -> List<long> {
         List<long> out = List<long>()
-        if (PostAt(id) < 0) {
+        long at = PostAt(id)
+        while (at >= 0) {
+            out.Insert(0, w.posts[at as unsigned long].id)
+            at = PostAt(w.posts[at as unsigned long].parent)
+        }
+        if (out.Length() == 0) {
             return out
         }
-        out.Push(id)
-        foreach (p in w.posts) {
-            if (p.parent == id) {
+        Set<long> under = Set<long>()
+        bool _first = under.Add(id)
+        foreach (p in w.posts) {   // an answer always comes after what it answers
+            if (under.Has(p.parent)) {
+                bool _new = under.Add(p.id)
                 out.Push(p.id)
             }
         }
@@ -247,13 +291,13 @@ public class Store {
     // The posts with `words` in them, newest first (capitals do not matter).
     public function Find(this, string_view words) -> List<long> {
         List<long> out = List<long>()
-        string want = text.ToLower(words.Trim())
+        string want = chars.FoldCase(words.Trim())
         if (want.Length() == 0) {
             return out
         }
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
             model.Post p = w.posts[k - 1].Copy()
-            if (text.ToLower(p.text.AsStr()).AsStr().Contains(want.AsStr())) {
+            if (chars.FoldCase(p.text.AsStr()).AsStr().Contains(want.AsStr())) {
                 out.Push(p.id)
             }
         }
@@ -263,9 +307,9 @@ public class Store {
     public function FindPeople(this, string_view words) -> List<string> {
         List<string> out = List<string>()
         string_view t = words.Trim()
-        string want = text.ToLower(if (t.StartsWith("@")) t[1..t.length] else t)
+        string want = chars.FoldCase(if (t.StartsWith("@")) t[1..t.length] else t)
         foreach (p in w.people) {
-            bool hit = text.ToLower(p.name.AsStr()).AsStr().Contains(want.AsStr()) || p.handle.AsStr().Contains(want.AsStr())
+            bool hit = chars.FoldCase(p.name.AsStr()).AsStr().Contains(want.AsStr()) || p.handle.AsStr().Contains(want.AsStr())
             if (!IsMe(p.handle.AsStr()) && hit) {
                 out.Push(string(p.handle.AsStr()))
             }
@@ -275,7 +319,7 @@ public class Store {
 }
 
 struct Hook {
-    public (string) => void run
+    public (string) => bool run
 }
 
 function NewPerson(string_view handle, string_view name, string_view bio, long color) -> model.Person {
