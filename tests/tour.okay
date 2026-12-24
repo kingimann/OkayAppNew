@@ -1,7 +1,10 @@
 module tour
 import okay.ios
 import okay.ios.objc
+import model
+import photos
 import screens
+import store
 
 // The whole app, using itself: started in the simulator in place of the app (tests/simulator.sh), it fills in and presses
 // the app's own controls, checks what the screen then says, and prints "SHOT name" when a picture is worth taking. It ends
@@ -94,7 +97,7 @@ function Both(string a, string b) -> string {
 
 const string_view kMine = "My first post, from an app written in OkayScript! #hello"
 const string_view kRye = "Rye sourdough, day three. The starter finally smells like apples instead of regret. #baking"
-const long kSteps = 19
+const long kSteps = 28
 
 // A picture is a step of its own: it is taken a moment after the line is printed.
 function Shot(string_view name) -> string {
@@ -159,8 +162,59 @@ function Do(long now) -> string {
             string kept = Need(kMine)
             ShowTab(3)
             return kept
-        default:
+        case 19:
             string edit = Need("Edit profile")
             return Both(edit, Shot("6-profile"))
+        case 20:
+            return PressBar(objc.Send(Tabs(), "selectedViewController"))
+        case 21:
+            string settings = Need("Export my posts")
+            return Both(settings, Shot("7-settings"))
+        case 22:
+            return PostPhotos()
+        case 23:
+            string shown = Need("A star")
+            return Both(shown, Shot("8-photos"))
+        case 24:
+            photos.OpenFirst(Tabs(), Newest())
+            return string("")
+        case 25:
+            string close = Need("Close")
+            return Both(close, Shot("9-viewer"))
+        case 26:
+            return Press("Close")
+        case 27:
+            return Press("More")
+        default:
+            string menu = Need("Quote")
+            return Both(menu, Shot("10-menu"))
     }
+}
+
+// Another post, with three pictures (the photo picker is Apple's own and cannot be pressed from here): written to the
+// app's file as the app does it, and the app started again.
+function OpenStore() -> store.Store {
+    string saved = string("")
+    ios.ReadFile(ios.PathOf("okay.json").AsStr(), ref saved)
+    return store.Store(saved.AsStr(), ios.UnixTime(), own (string t) => ios.WriteFile(ios.PathOf("okay.json").AsStr(), t.AsStr()))
+}
+function PostPhotos() -> string {
+    ios.View large = objc.SendF(objc.Class("UIImageSymbolConfiguration"), "configurationWithPointSize:", 400.0)
+    photos.Chosen chosen = photos.Chosen()
+    chosen.Add(ios.Shrink(objc.Send(objc.Class("UIImage"), "systemImageNamed:withConfiguration:", objc.Text("star.fill"), large), 1600.0))
+    chosen.Add(ios.Shrink(objc.Send(objc.Class("UIImage"), "systemImageNamed:withConfiguration:", objc.Text("leaf.fill"), large), 1600.0))
+    chosen.Add(ios.Shrink(objc.Send(objc.Class("UIImage"), "systemImageNamed:withConfiguration:", objc.Text("cloud.fill"), large), 1600.0))
+    List<model.Photo> written = List<model.Photo>()
+    if (!photos.Write(chosen, ref written)) {
+        return string("the pictures were not written")
+    }
+    written.At(0).description = string("A star")
+    string problem = string("")
+    long _id = OpenStore().AddPhotos("Three pictures for @jonas #shapes", written, 0, ios.UnixTime(), ref problem)
+    ios.Restart()
+    return problem
+}
+function Newest() -> model.Post {
+    store.Store s = OpenStore()
+    return s.PostOf(s.Home()[0]) ?? model.Post { id = 0, author = string(""), text = string(""), photo = string(""), at = 0, parent = 0, likes = 0, liked = false, saved = false }
 }

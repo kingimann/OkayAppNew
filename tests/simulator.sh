@@ -16,7 +16,7 @@ xcrun simctl install "$device" build/Okay.app
 xcrun simctl launch --console-pty "$device" $id > build/tour.log 2>&1 &
 launch=$!
 taken=0
-for _ in $(seq 1 600); do   # at most two minutes
+for _ in $(seq 1 900); do   # at most about three minutes
     lines=$(wc -l < build/tour.log)
     while [ "$taken" -lt "$lines" ]; do
         taken=$((taken + 1))
@@ -34,6 +34,7 @@ if ! grep -q "^TOUR PASSED" build/tour.log; then
     exit 1
 fi
 if [ $# -gt 1 ]; then
+    grep -q "My first post" "$(xcrun simctl get_app_container "$device" $id data)/Documents/okay.json"
     ios/app.sh simulator "$2"
     xcrun simctl install "$device" build/Okay.app
     pid=$(xcrun simctl launch "$device" $id | awk '{print $2}')
@@ -41,6 +42,6 @@ if [ $# -gt 1 ]; then
     kill -0 "$pid"
     xcrun simctl ui "$device" appearance dark
     sleep 2
-    xcrun simctl io "$device" screenshot build/shots/7-app-dark.png
+    xcrun simctl io "$device" screenshot build/shots/11-app-dark.png
     echo "the app is running"
 fi

@@ -1,0 +1,124 @@
+module photos_test
+import okay.test
+import model
+import store
+
+// The rules of photos in posts, run on the computer.
+
+class Disk {
+    public string text = string("")
+    public bool full = false
+}
+function NewStore(Disk disk) -> store.Store {
+    return store.Store(disk.text.AsStr(), 1000000, own (string t) => {
+        if (!disk.full) {
+            disk.text = string(t.AsStr())
+        }
+        return !disk.full
+    })
+}
+function Joined(Disk disk) -> store.Store {
+    store.Store s = NewStore(disk)
+    test.Equal(s.Join("Ann", "ann").AsStr(), "")
+    return s
+}
+// `n` photos: 1.jpg with 1-small.jpg, and so on, each described as `about`.
+function Some(long n, string_view about) -> List<model.Photo> {
+    List<model.Photo> out = List<model.Photo>()
+    for (long i = 1; i <= n; i++) {
+        out.Push(model.Photo { file = $"{i}.jpg", thumb = $"{i}-small.jpg", description = string(about) })
+    }
+    return out
+}
+function Photos(store.Store s, long id) -> List<model.Photo> {
+    return if (s.PostOf(id) is Has(p)) model.PhotosOf(p) else List<model.Photo>()
+}
+function Files(store.Store s, long id) -> string {
+    return model.FilesOf(Photos(s, id)).Join(",")
+}
+
+@test
+function SeveralPhotosAreKept() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    string problem = string("")
+    long id = s.AddPhotos("", Some(4, "  A \"red\" boat  "), 0, 5, ref problem)
+    test.Equal(problem.AsStr(), "")
+    test.True(id != 0)
+    store.Store again = NewStore(disk)
+    test.Equal(Files(again, id).AsStr(), "1.jpg,1-small.jpg,2.jpg,2-small.jpg,3.jpg,3-small.jpg,4.jpg,4-small.jpg")
+    test.Equal(Photos(again, id)[3].description.AsStr(), "A \"red\" boat")
+    // the field from before names the first one
+    test.Equal((if (again.PostOf(id) is Has(p)) string(p.photo.AsStr()) else string("")).AsStr(), "1.jpg")
+}
+
+@test
+function APostHasUpToFourPhotosAndDescriptionsHaveAnEnd() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    string before = string(disk.text.AsStr())
+    string problem = string("")
+    test.Equal(s.AddPhotos("hi", Some(5, ""), 0, 5, ref problem), 0)
+    test.Equal(problem.AsStr(), "A post has up to 4 photos.")
+    test.Equal(s.AddPhotos("hi", Some(1, "å".Repeat(501).AsStr()), 0, 5, ref problem), 0)
+    test.Equal(problem.AsStr(), "A photo's description has up to 500 characters.")
+    test.Equal(s.AddPhotos(" ", Some(0, ""), 0, 5, ref problem), 0)
+    test.Equal(problem.AsStr(), "Write something or add a photo.")
+    test.Equal(disk.text.AsStr(), before.AsStr())
+    test.Equal(s.By("ann").Length(), 0)
+    test.True(s.AddPhotos("hi", Some(1, "å".Repeat(500).AsStr()), 0, 5, ref problem) != 0)
+    test.Equal(problem.AsStr(), "")
+}
+
+@test
+function RemovingGivesEveryFile() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    string problem = string("")
+    long id = s.AddPhotos("top", Some(2, ""), 0, 5, ref problem)
+    long _answer = s.Add("answer", "old.jpg", id, 6, ref problem)
+    List<string> files = List<string>()
+    test.True(s.Remove(id, ref files))
+    test.Equal(files.Join(",").AsStr(), "1.jpg,1-small.jpg,2.jpg,2-small.jpg,old.jpg")
+}
+
+@test
+function WhatCannotBeSavedIsUndone() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    string problem = string("")
+    long id = s.AddPhotos("kept", Some(2, "Two cats"), 0, 5, ref problem)
+    string before = string(disk.text.AsStr())
+    disk.full = true
+    test.Equal(s.AddPhotos("lost", Some(3, ""), 0, 6, ref problem), 0)
+    test.Equal(problem.AsStr(), store.kNotSaved)
+    test.Equal(s.By("ann").Length(), 1)
+    List<string> files = List<string>()
+    test.True(!s.Remove(id, ref files))
+    test.Equal(files.Length(), 0)   // no file may go: the post is still there
+    test.Equal(Files(s, id).AsStr(), "1.jpg,1-small.jpg,2.jpg,2-small.jpg")
+    test.Equal(Photos(s, id)[0].description.AsStr(), "Two cats")
+    test.Equal(disk.text.AsStr(), before.AsStr())
+    disk.full = false
+    test.Equal(s.AddPhotos("again", Some(1, ""), 0, 7, ref problem), id + 1)   // the lost post's number is free again
+}
+
+// As the version before several photos wrote it.
+const string_view kBefore = "{\"me\":\"ann\",\"nextId\":102,\"people\":[{\"handle\":\"ann\",\"name\":\"Ann\",\"bio\":\"\",\"avatar\":\"\",\"color\":1,\"followed\":false}],\"posts\":[{\"id\":100,\"author\":\"ann\",\"text\":\"one\",\"photo\":\"p.jpg\",\"at\":1,\"parent\":0,\"likes\":0,\"liked\":true,\"saved\":false},{\"id\":101,\"author\":\"ann\",\"text\":\"none\",\"photo\":\"\",\"at\":2,\"parent\":0,\"likes\":0,\"liked\":false,\"saved\":false}]}"
+
+@test
+function PostsSavedBeforeStillHaveTheirPhoto() {
+    Disk disk = Disk()
+    disk.text = string(kBefore)
+    store.Store s = NewStore(disk)
+    test.True(!s.WasDamaged())
+    test.Equal(Files(s, 100).AsStr(), "p.jpg")
+    test.Equal(Photos(s, 100)[0].description.AsStr(), "")
+    test.Equal(Photos(s, 101).Length(), 0)
+    test.True(s.SetSaved(100, true))   // written in today's form
+    store.Store again = NewStore(disk)
+    test.Equal(Files(again, 100).AsStr(), "p.jpg")
+    List<string> files = List<string>()
+    test.True(again.Remove(100, ref files))
+    test.Equal(files.Join(",").AsStr(), "p.jpg")
+}

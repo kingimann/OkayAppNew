@@ -1,6 +1,7 @@
 module screens
 import model
 import post_ui
+import photos
 import store
 import people
 import drafts
@@ -255,7 +256,6 @@ function ProfileScreen(store.Store s, string_view of) -> ios.View {
         }
         if (s.IsMe(p.handle.AsStr())) {
             ios.Add(column, people.Link($"Following {s.FollowingCount()}".AsStr(), own (ios.View _b) => { ios.Push(screen, FollowingScreen(s)) }))
-            ios.Add(column, people.Link("Muted and blocked", own (ios.View _b) => { ios.Push(screen, people.MutedAndBlocked(s)) }))
             ios.Add(column, ios.FilledButton("Edit profile", own (ios.View _b) => { EditProfile(s, screen) }, true))
         } else {
             bool followed = p.followed
@@ -335,6 +335,7 @@ function PostRow(store.Store s, ios.View screen, long id, bool opened = false) -
     ios.Inset(row, 12.0, 16.0, 4.0, 16.0)
     ios.View face = Avatar(who, 44.0)
     string author = string(p.author.AsStr())
+    ios.SetLabel(face, $"Profile of {who.name}".AsStr())
     ios.OnTap(face, own (ios.View _v) => { ios.Push(screen, ProfileScreen(s, author.AsStr())) })
     ios.Add(row, face)
 
@@ -364,14 +365,9 @@ function PostRow(store.Store s, ios.View screen, long id, bool opened = false) -
             ios.Add(column, links)
         }
     }
-    if (p.photo.Length() > 0) {
-        ios.View image = ios.ImageFile(ios.PathOf(p.photo.AsStr()).AsStr())
-        if (image != 0) {
-            ios.View picture = ios.Picture(image)
-            ios.Size(picture, 0.0, 220.0)
-            ios.Round(picture, 14.0)
-            ios.Add(column, picture)
-        }
+    ios.View pictures = photos.InFeed(screen, p)
+    if (pictures != 0) {
+        ios.Add(column, pictures)
     }
     if (p.quote != 0) {
         long quoted = p.quote
@@ -416,11 +412,9 @@ function More(store.Store s, ios.View screen, ios.View button, long id) {
         post_ui.Choice(menu, "Edit", false, own () => { post_ui.EditPost(s, screen, id) })
         post_ui.Choice(menu, "Delete", true, own () => {
             ios.Ask(screen, "Delete this post?", "Its replies go too. This can't be undone.", "Delete", true, own () => {
-                List<string> photos = List<string>()
-                bool removed = s.Remove(id, ref photos)
-                foreach (photo in photos) {
-                    ios.RemoveFile(ios.PathOf(photo.AsStr()).AsStr())
-                }
+                List<string> files = List<string>()   // empty when the removal was not saved
+                bool removed = s.Remove(id, ref files)
+                photos.RemoveFiles(files)
                 Saved(screen, removed)
             })
         })
@@ -451,7 +445,7 @@ function KeepPhoto(ios.View image, string_view kind) -> string {
 
 // The sheet for a new post, or an answer to `parent`, or a post that quotes `quote`.
 function Compose(store.Store s, ios.View from, long parent, long quote = 0) {
-    Picked picked = Picked()
+    photos.Chosen chosen = photos.Chosen()
     ios.View sheet = ios.Screen(if (quote != 0) "Quote" else if (parent == 0) "New post" else "Reply", own (ios.View screen) => {
         ios.View column = ios.Column(8.0)
         if (parent != 0) {
@@ -468,33 +462,21 @@ function Compose(store.Store s, ios.View from, long parent, long quote = 0) {
             ios.SetTextColor(left, ios.Color(if (room < 0) "systemRed" else "secondaryLabel"))
         })
         ios.SetLabel(editor, "Post text")
-        drafts.Writing writing = drafts.Watch(s, editor, parent)
+        drafts.Writing writing = drafts.Watch(s, editor, if (quote != 0) 0 - quote else parent)
         ios.Add(column, editor)
         if (quote != 0) {
             ios.Add(column, post_ui.QuoteBox(s, quote, 2))
         }
-        ios.View picture = ios.Picture(0)
-        ios.Size(picture, 0.0, 140.0)
-        ios.Round(picture, 14.0)
-        ios.Hide(picture, true)
-        ios.Add(column, picture)
+        ios.Add(column, photos.Previews(screen, chosen))
         ios.View tools = ios.Row(12.0)
-        ios.Add(tools, ios.SymbolButton("photo", "", "Add a photo", ios.Color("tint"), own (ios.View _b) => {
-            ios.PickPhoto(screen, own (ios.View image) => {
-                objc.Release(picked.image)
-                picked.image = objc.Retain(ios.Shrink(image, 1600.0))
-                ios.SetPicture(picture, picked.image)
-                ios.Hide(picture, false)
-            })
-        }))
+        ios.Add(tools, photos.AddButton(screen, chosen))
         ios.Add(tools, ios.Spacer())
         ios.Add(tools, left)
         ios.Add(column, tools)
         ios.FillAboveKeyboard(ios.Body(screen), column, 16.0)
         ios.BarText(screen, "Cancel", true, false, own (ios.View _b) => {
-            drafts.Cancel(s, writing, screen, from, picked.image != 0, own () => {
-                objc.Release(picked.image)
-                picked.image = 0
+            drafts.Cancel(s, writing, screen, from, chosen.Count() > 0, own () => {
+                chosen.Clear()
             })
         })
         ios.BarText(screen, "Post", false, true, own (ios.View _b) => {
@@ -503,26 +485,23 @@ function Compose(store.Store s, ios.View from, long parent, long quote = 0) {
                 ios.Ask(screen, "Too long", "A post has up to 500 characters.", "", false, own () => {})
                 return
             }
-            if (words.AsStr().Trim().length == 0 && picked.image == 0) {
+            if (words.AsStr().Trim().length == 0 && chosen.Count() == 0) {
                 ios.Ask(screen, "Nothing to post", "Write something or add a photo.", "", false, own () => {})
                 return
             }
-            string photo = if (picked.image != 0) KeepPhoto(picked.image, "post") else string("")
-            if (picked.image != 0 && photo.Length() == 0) {
-                ios.Ask(screen, "The photo wasn't saved", "Your phone may be full. Free some space and try again.", "", false, own () => {})
+            List<model.Photo> written = List<model.Photo>()
+            if (!photos.Write(chosen, ref written)) {
+                ios.Ask(screen, "The photos weren't saved", "Your phone may be full. Free some space and try again.", "", false, own () => {})
                 return
             }
             string problem = string("")
-            if (s.Add(words.AsStr(), photo.AsStr(), parent, ios.UnixTime(), ref problem, quote) == 0) {
-                if (photo.Length() > 0) {
-                    ios.RemoveFile(ios.PathOf(photo.AsStr()).AsStr())
-                }
+            if (s.AddPhotos(words.AsStr(), written, parent, ios.UnixTime(), ref problem, quote) == 0) {
+                photos.RemoveFiles(model.FilesOf(written))
                 ios.Ask(screen, "Not posted", problem.AsStr(), "", false, own () => {})
                 return
             }
             writing.over = true
-            objc.Release(picked.image)
-            picked.image = 0
+            chosen.Clear()
             ios.Dismiss(screen, own () => { ios.Refresh(from) })
         })
         ios.Focus(editor)

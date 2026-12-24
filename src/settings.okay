@@ -2,6 +2,7 @@ module settings
 import model
 import store
 import export
+import people
 import okay.ios
 import okay.ios.objc
 
@@ -55,6 +56,10 @@ public function Settings(store.Store s, string_view dataFile) -> ios.View {
         ios.View about = ios.Label("Off, they and their posts are left out of Home and Search. Your own posts and replies stay.", ios.Style.Detail, grey)
         ios.Add(column, about)
         Gap(column, about)
+
+        ios.View quiet = ios.FilledButton("Muted and blocked people", own (ios.View _b) => { ios.Push(screen, people.MutedAndBlocked(s)) }, true)
+        ios.Add(column, quiet)
+        Gap(column, quiet)
 
         ios.Add(column, ios.FilledButton("Export my posts", own (ios.View b) => { Export(s, screen, b) }, true))
         ios.View what = ios.Label("Your profile and posts as a file you can read, with your photos.", ios.Style.Detail, grey)

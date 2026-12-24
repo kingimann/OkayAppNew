@@ -1,0 +1,465 @@
+module photos
+import model
+import okay.ios
+import okay.ios.objc
+
+// Photos in posts: choosing and describing them in the compose sheet, their files, the pictures in lists, and the
+// full-screen viewer. Which photos a post may have is the store's to say.
+
+const double kFull = 1600.0    // the longer side of a photo as it is kept, in pixels
+const double kSmall = 800.0    // and of its copy for lists: about as wide as a list shows it
+const double kPreview = 64.0   // four of these fit beside each other on the narrowest iPhone
+const string_view kDescribe = "Describe this photo for people who can't see it"
+
+extern "C" {
+    function UIAccessibilityPostNotification(unsigned int kind, long about)
+}
+
+// ---- in the compose sheet
+
+struct Choice {
+    public ios.View image      // held
+    public string description
+}
+
+// The photos of the post being written, and the views that show them. Clear it when the sheet closes: Apple's code may
+// keep the handlers that share it for longer.
+public class Chosen {
+    internal List<Choice> all = List<Choice>()
+    internal ios.View previews = 0
+    internal ios.View row = 0
+    internal ios.View hint = 0
+    internal ios.View button = 0
+
+    public function Count(this) -> long {
+        return all.Length() as long
+    }
+    public function Add(this, ios.View image) {
+        all.Push(Choice { image = objc.Retain(image), description = string("") })
+    }
+    public function Clear(this) {
+        foreach (c in all) {
+            objc.Release(c.image)
+        }
+        all = List<Choice>()
+    }
+    destructor() {
+        foreach (c in all) {
+            objc.Release(c.image)
+        }
+    }
+}
+
+// The button that adds a photo; off while the post has all it can have.
+public function AddButton(ios.View screen, Chosen chosen) -> ios.View {
+    chosen.button = ios.SymbolButton("photo", "", "Add a photo", ios.Color("tint"), own (ios.View _b) => {
+        ios.PickPhoto(screen, own (ios.View image) => {
+            if (chosen.Count() < model.kMaxPhotos) {
+                chosen.all.Push(Choice { image = objc.Retain(ios.Shrink(image, kFull)), description = string("") })
+                Show(screen, chosen)
+            }
+        })
+    })
+    return chosen.button
+}
+
+// The chosen photos, small: a tap describes one, the button under it takes it away. Hidden while there are none.
+public function Previews(ios.View screen, Chosen chosen) -> ios.View {
+    chosen.previews = ios.Column(0.0)
+    chosen.row = ios.Row(8.0, true)
+    chosen.hint = ios.Label("", ios.Style.Small, ios.Color("secondaryLabel"))
+    ios.Add(chosen.previews, chosen.row)
+    ios.Add(chosen.previews, chosen.hint)
+    Show(screen, chosen)
+    return chosen.previews
+}
+
+function Show(ios.View screen, Chosen chosen) {
+    ios.Clear(chosen.row)
+    long count = chosen.Count()
+    long described = 0
+    for (long i = 0; i < count; i++) {
+        long at = i
+        string about = string(chosen.all[i as unsigned long].description.AsStr())
+        ios.View picture = ios.Picture(chosen.all[i as unsigned long].image)
+        ios.Size(picture, kPreview, kPreview)
+        ios.Round(picture, 10.0)
+        ios.OnTap(picture, own (ios.View _v) => { Describe(screen, chosen, at) })
+        if (about.Length() > 0) {
+            described++
+            Speak(picture, $"Photo {i + 1} of {count}: {about}".AsStr())
+        } else {
+            Speak(picture, $"Photo {i + 1} of {count}, not described".AsStr())
+        }
+        objc.Send(picture, "setAccessibilityHint:", objc.Text(kDescribe))
+        ios.View item = ios.Column(0.0)
+        ios.Add(item, picture)
+        ios.Add(item, ios.SymbolButton("xmark.circle.fill", "", $"Remove photo {i + 1}".AsStr(), ios.Color("secondaryLabel"), own (ios.View _b) => {
+            objc.Release(chosen.all[at as unsigned long].image)
+            chosen.all.RemoveAt(at as unsigned long)
+            Show(screen, chosen)
+        }))
+        ios.Add(chosen.row, item)
+    }
+    ios.View rest = ios.Spacer()
+    ios.Size(rest, 0.0, 1.0)
+    ios.Add(chosen.row, rest)
+    ios.SetText(chosen.hint, $"Tap a photo to describe it for people who can't see it. {described} of {count} described.".AsStr())
+    ios.Hide(chosen.previews, count == 0)
+    ios.Enable(chosen.button, count < model.kMaxPhotos)
+}
+
+function Describe(ios.View from, Chosen chosen, long at) {
+    ios.View sheet = ios.Screen("Description", own (ios.View screen) => {
+        ios.View column = ios.Column(12.0)
+        ios.View picture = ios.Picture(chosen.all[at as unsigned long].image)
+        objc.Send(picture, "setContentMode:", 1)   // all of it
+        ios.Size(picture, 0.0, 140.0)
+        ios.Add(column, picture)
+        ios.Add(column, ios.Label(kDescribe, ios.Style.Detail, ios.Color("secondaryLabel")))
+        ios.View editor = ios.Editor(chosen.all[at as unsigned long].description.AsStr(), own (ios.View _e) => {})
+        ios.SetLabel(editor, kDescribe)
+        ios.Size(editor, 0.0, 110.0)
+        ios.Background(editor, ios.Color("secondarySystemBackground"))
+        ios.Round(editor, 8.0)
+        ios.Add(column, editor)
+        ios.FillScrolling(ios.Body(screen), column, 16.0)
+        ios.BarText(screen, "Cancel", true, false, own (ios.View _b) => { ios.Dismiss(screen, own () => {}) })
+        ios.BarText(screen, "Done", false, true, own (ios.View _b) => {
+            string words = string(ios.TextOf(editor).AsStr().Trim())
+            if (model.CharacterCount(words.AsStr()) > model.kMaxDescription) {
+                ios.Ask(screen, "Too long", "A photo's description has up to 500 characters.", "", false, own () => {})
+                return
+            }
+            chosen.all.At(at as unsigned long).description = words
+            Show(from, chosen)
+            ios.Dismiss(screen, own () => {})
+        })
+        ios.Focus(editor)
+    })
+    ios.View bars = ios.Navigation(sheet)
+    ios.KeepOpen(bars)
+    ios.Present(from, bars)
+}
+
+// ---- files
+
+// The chosen photos written to the app's folder, each with its smaller copy; false, with nothing left behind, when one
+// could not be.
+public function Write(Chosen chosen, ref List<model.Photo> written) -> bool {
+    written = List<model.Photo>()
+    foreach (c in chosen.all) {
+        string name = $"post-{objc.String(objc.Send(objc.Send(objc.Class("NSUUID"), "UUID"), "UUIDString"))}"
+        string file = $"{name}.jpg"
+        string thumb = $"{name}-small.jpg"
+        bool kept = ios.SaveJpeg(c.image, ios.PathOf(file.AsStr()).AsStr()) &&
+                    ios.SaveJpeg(ios.Shrink(c.image, kSmall), ios.PathOf(thumb.AsStr()).AsStr())
+        written.Push(model.Photo { file = file, thumb = thumb, description = string(c.description.AsStr()) })
+        if (!kept) {
+            RemoveFiles(model.FilesOf(written))
+            written = List<model.Photo>()
+            return false
+        }
+    }
+    return true
+}
+public function RemoveFiles(List<string> files) {
+    foreach (file in files) {
+        ios.RemoveFile(ios.PathOf(file.AsStr()).AsStr())
+    }
+}
+
+// ---- in lists
+
+// The photos a list row shows and its viewer opens (shared by their handlers).
+class Gallery {
+    public List<model.Photo> photos = List<model.Photo>()
+    public long at = 0
+}
+
+// The post's photos for a list: one in its own shape (a very tall one is cut), several in two columns; a tap opens the
+// viewer. 0 when there are none, or none can be read.
+public function InFeed(ios.View screen, model.Post p) -> ios.View {
+    Gallery gallery = Gallery()
+    gallery.photos = model.PhotosOf(p)
+    List<ios.View> images = List<ios.View>()
+    List<long> places = List<long>()
+    for (unsigned long i = 0; i < gallery.photos.Length(); i++) {
+        ios.View image = SmallImage(gallery.photos[i])
+        if (image != 0) {
+            images.Push(image)
+            places.Push(i as long)
+        }
+    }
+    unsigned long n = images.Length()
+    if (n == 0) {
+        return 0
+    }
+    if (n == 1) {
+        double shape = ios.Shape(images[0])
+        return Tile(screen, gallery, places[0], images[0], if (shape > 1.25) 1.25 else if (shape < 0.4) 0.4 else shape, 14.0)
+    }
+    ios.View grid = ios.Column(4.0)
+    unsigned long i = 0
+    while (i < n) {
+        ios.View row = ios.Row(4.0)
+        objc.Send(row, "setDistribution:", 1)   // equal widths
+        bool alone = i + 1 == n                 // the third of three has the whole width, as high as the others
+        ios.Add(row, Tile(screen, gallery, places[i], images[i], if (alone) 0.4 else 0.8, 10.0))
+        if (!alone) {
+            ios.Add(row, Tile(screen, gallery, places[i + 1], images[i + 1], 0.8, 10.0))
+        }
+        ios.Add(grid, row)
+        i += 2
+    }
+    return grid
+}
+
+// The smaller copy, or the photo itself when there is none.
+function SmallImage(model.Photo photo) -> ios.View {
+    ios.View small = if (photo.thumb.Length() > 0) ios.ImageFile(ios.PathOf(photo.thumb.AsStr()).AsStr()) else 0
+    return if (small != 0) small else ios.ImageFile(ios.PathOf(photo.file.AsStr()).AsStr())
+}
+
+// A picture `shape` times as high as it is wide.
+function Tile(ios.View screen, Gallery gallery, long at, ios.View image, double shape, double corner) -> ios.View {
+    ios.View v = ios.Picture(image)
+    ios.Round(v, corner)
+    ios.View high = objc.SendMixed(objc.Send(v, "heightAnchor"), "constraintEqualToAnchor:multiplier:", objc.Send(v, "widthAnchor"), 0, shape)
+    AlmostRequired(high)   // a list rounds its rows' heights to whole pixels
+    objc.Send(high, "setActive:", 1)
+    Speak(v, Spoken(gallery.photos[at as unsigned long]).AsStr())
+    ios.OnTap(v, own (ios.View _v) => {
+        gallery.at = at
+        Open(screen, gallery)
+    })
+    return v
+}
+function AlmostRequired(long constraint) {
+    long s = objc.Selector("setPriority:")
+    unsafe {
+        // UILayoutPriority is a float, not a CGFloat
+        var f = (objc.Address("objc_msgSend") as ptr<unsigned char>) as extern "C" (long, long, float) => void
+        f(constraint, s, 999.0)
+    }
+}
+
+function Spoken(model.Photo photo) -> string {
+    return string(if (photo.description.Length() > 0) photo.description.AsStr() else "Photo")
+}
+// VoiceOver stops at the picture and says `words`; it is a picture (4) that can be tapped (1).
+function Speak(ios.View picture, string_view words) {
+    objc.Send(picture, "setIsAccessibilityElement:", 1)
+    objc.Send(picture, "setAccessibilityTraits:", 5)
+    ios.SetLabel(picture, words)
+}
+
+// ---- the viewer
+
+public function OpenFirst(ios.View from, model.Post p) {
+    Gallery gallery = Gallery()
+    gallery.photos = model.PhotosOf(p)
+    Open(from, gallery)
+}
+function Open(ios.View from, Gallery gallery) {
+    ios.View viewer = ios.Screen("Photo", own (ios.View screen) => { Build(screen, gallery) })
+    objc.Send(viewer, "setModalPresentationStyle:", 5)   // over the whole screen; the list under it stays where it is
+    objc.Send(viewer, "setModalPresentationCapturesStatusBarAppearance:", 1)
+    objc.Send(viewer, "setOverrideUserInterfaceStyle:", 2)   // dark: a light clock and light buttons
+    ios.Present(from, viewer)
+}
+
+function Build(ios.View screen, Gallery gallery) {
+    ios.View body = ios.Body(screen)
+    ios.Background(body, ios.Color("black"))
+
+    ios.View picture = ios.Picture(0)
+    objc.Send(picture, "setContentMode:", 1)   // all of it, in its own shape
+    ios.View scroll = Zooming(picture)
+    ios.Fill(body, scroll, 0.0, true)
+
+    ios.View missing = ios.Centered(ios.Label("This photo can't be opened.", ios.Style.Body, ios.Color("secondaryLabel")))
+    ios.Center(body, missing)
+
+    ios.View count = ios.Centered(ios.Label("", ios.Style.Detail, ios.Color("white"), 1))
+    ios.View words = ios.Centered(ios.Label("", ios.Style.Detail, ios.Color("white"), 4))
+    objc.Send(words, "setIsAccessibilityElement:", 0)   // the picture says them
+    ios.View before = Control("chevron.left", "Previous photo", own (ios.View _b) => { Turn(screen, gallery, -1) })
+    ios.View after = Control("chevron.right", "Next photo", own (ios.View _b) => { Turn(screen, gallery, 1) })
+    ios.View share = Control("square.and.arrow.up", "Share", own (ios.View _b) => {
+        ios.View image = objc.Send(picture, "image")
+        if (image != 0) {
+            ios.View items = objc.Send(objc.Class("NSArray"), "arrayWithObject:", image)
+            ios.Present(screen, objc.Auto(objc.Send(objc.Send(objc.Class("UIActivityViewController"), "alloc"),
+                                                    "initWithActivityItems:applicationActivities:", items, 0)))
+        }
+    })
+
+    ios.View top = Bar(body, "topAnchor", 8.0)
+    ios.Add(top, Control("xmark", "Close", own (ios.View _b) => { ios.Dismiss(screen, own () => {}) }))
+    ios.Add(top, count)
+    ios.Add(top, share)
+    ios.View bottom = Bar(body, "bottomAnchor", -8.0)
+    ios.Add(bottom, before)
+    ios.Add(bottom, words)
+    ios.Add(bottom, after)
+
+    ios.Attach(screen, "photoPicture", picture)
+    ios.Attach(screen, "photoScroll", scroll)
+    ios.Attach(screen, "photoMissing", missing)
+    ios.Attach(screen, "photoCount", count)
+    ios.Attach(screen, "photoWords", words)
+    ios.Attach(screen, "photoBefore", before)
+    ios.Attach(screen, "photoAfter", after)
+    ios.Attach(screen, "photoShare", share)
+    ios.Attach(screen, "photoBottom", bottom)
+    Swipe(scroll, 2, own () => { Turn(screen, gallery, 1) })    // to the left
+    Swipe(scroll, 1, own () => { Turn(screen, gallery, -1) })   // to the right
+    ShowPhoto(screen, gallery)
+}
+
+function Turn(ios.View screen, Gallery gallery, long by) {
+    long to = gallery.at + by
+    if (to < 0 || to >= gallery.photos.Length() as long) {
+        return
+    }
+    gallery.at = to
+    ShowPhoto(screen, gallery)
+    string said = $"Photo {to + 1} of {gallery.photos.Length()}: {Spoken(gallery.photos[to as unsigned long])}"
+    long kind = objc.Address("UIAccessibilityAnnouncementNotification")   // a number kept in UIKit
+    if (kind != 0) {
+        unsafe {
+            UIAccessibilityPostNotification(*(kind as ptr<unsigned int>), objc.Text(said.AsStr()))
+        }
+    }
+}
+
+function ShowPhoto(ios.View screen, Gallery gallery) {
+    ref model.Photo photo = gallery.photos.At(gallery.at as unsigned long)
+    long n = gallery.photos.Length() as long
+    // not ios.ImageFile, which would keep every full picture seen in memory
+    ios.View image = objc.Send(objc.Class("UIImage"), "imageWithContentsOfFile:", objc.Text(ios.PathOf(photo.file.AsStr()).AsStr()))
+    if (image == 0) {
+        image = SmallImage(photo)
+    }
+    ios.View picture = ios.Attached(screen, "photoPicture")
+    objc.SendF(ios.Attached(screen, "photoScroll"), "setZoomScale:", 1.0)
+    ios.SetPicture(picture, image)
+    objc.Send(picture, "setIsAccessibilityElement:", if (image != 0) 1 else 0)
+    objc.Send(picture, "setAccessibilityTraits:", 4)
+    ios.SetLabel(picture, Spoken(photo).AsStr())
+    ios.Hide(ios.Attached(screen, "photoMissing"), image != 0)
+    ios.Enable(ios.Attached(screen, "photoShare"), image != 0)
+    string place = if (n > 1) $"{gallery.at + 1} of {n}" else string("")
+    ios.SetText(ios.Attached(screen, "photoCount"), place.AsStr())
+    ios.SetText(ios.Attached(screen, "photoWords"), photo.description.AsStr())
+    ios.Hide(ios.Attached(screen, "photoBefore"), n < 2)
+    ios.Hide(ios.Attached(screen, "photoAfter"), n < 2)
+    ios.Enable(ios.Attached(screen, "photoBefore"), gallery.at > 0)
+    ios.Enable(ios.Attached(screen, "photoAfter"), gallery.at + 1 < n)
+    ios.Hide(ios.Attached(screen, "photoBottom"), n < 2 && photo.description.Length() == 0)
+}
+
+function Control(string_view symbol, string_view label, own (ios.View) => void tapped) -> ios.View {
+    ios.View b = ios.SymbolButton(symbol, "", label, ios.Color("white"), tapped)
+    ios.Size(b, 44.0, 0.0)
+    return b
+}
+// A row over the picture at the top or bottom of the screen, dark so that it can be read on a light picture too.
+function Bar(ios.View body, string_view edge, double inside) -> ios.View {
+    ios.View bar = ios.Row(8.0)
+    ios.Inset(bar, 4.0, 8.0, 4.0, 8.0)
+    ios.Background(bar, objc.SendF(objc.Class("UIColor"), "colorWithWhite:alpha:", 0.0, 0.55))
+    ios.Round(bar, 14.0)
+    objc.Send(bar, "setTranslatesAutoresizingMaskIntoConstraints:", 0)
+    objc.Send(body, "addSubview:", bar)
+    ios.View safe = objc.Send(body, "safeAreaLayoutGuide")
+    Pin(bar, edge, safe, inside)
+    Pin(bar, "leadingAnchor", safe, 12.0)
+    Pin(bar, "trailingAnchor", safe, -12.0)
+    return bar
+}
+function Pin(ios.View a, string_view edge, ios.View b, double constant) {
+    objc.Send(objc.SendMixed(objc.Send(a, edge), "constraintEqualToAnchor:constant:", objc.Send(b, edge), 0, constant), "setActive:", 1)
+}
+
+// A view in which `picture`, as large as the view, is made larger by pinching or a double tap.
+function Zooming(ios.View picture) -> ios.View {
+    if (objc.Class("OkayZoom") == 0) {
+        objc.Id made = objc.NewClass("OkayZoom", "NSObject")
+        objc.Conform(made, "UIScrollViewDelegate")
+        unsafe {
+            objc.Method(made, "viewForZoomingInScrollView:", "@@:@", okay_photos_zoomed as ptr<unsigned char>)
+        }
+        objc.Register(made)
+    }
+    ios.View scroll = objc.New("UIScrollView")
+    objc.Id zoom = objc.New("OkayZoom")
+    objc.Attach(scroll, "okayZoom", zoom)   // a scroll view does not hold its delegate
+    objc.Attach(scroll, "okayZoomed", picture)
+    objc.Send(scroll, "setDelegate:", zoom)
+    objc.SendF(scroll, "setMinimumZoomScale:", 1.0)
+    objc.SendF(scroll, "setMaximumZoomScale:", 5.0)
+    objc.Send(scroll, "setContentInsetAdjustmentBehavior:", 2)   // never: it goes under the clock too
+    objc.Send(scroll, "setShowsHorizontalScrollIndicator:", 0)
+    objc.Send(scroll, "setShowsVerticalScrollIndicator:", 0)
+
+    objc.Send(picture, "setTranslatesAutoresizingMaskIntoConstraints:", 0)
+    objc.Send(scroll, "addSubview:", picture)
+    ios.View content = objc.Send(scroll, "contentLayoutGuide")
+    Pin(picture, "topAnchor", content, 0.0)
+    Pin(picture, "leadingAnchor", content, 0.0)
+    Pin(picture, "trailingAnchor", content, 0.0)
+    Pin(picture, "bottomAnchor", content, 0.0)
+    ios.View frame = objc.Send(scroll, "frameLayoutGuide")
+    Pin(picture, "widthAnchor", frame, 0.0)
+    Pin(picture, "heightAnchor", frame, 0.0)
+
+    objc.Id twice = Gesture(scroll, "UITapGestureRecognizer", own (long tap) => {
+        if (objc.Number(scroll, "zoomScale") > 1.01) {
+            objc.SendMixed(scroll, "setZoomScale:animated:", 1, 0, 1.0)
+            return
+        }
+        objc.Rect size = objc.RectOf(scroll, "bounds")
+        double wide = size.width / 2.5
+        double high = size.height / 2.5
+        objc.Rect at = PlaceOf(tap, picture)
+        objc.SendMixed(scroll, "zoomToRect:animated:", 1, 0, at.x - wide / 2.0, at.y - high / 2.0, wide, high)
+    })
+    objc.Send(twice, "setNumberOfTapsRequired:", 2)
+    return scroll
+}
+export "C" function okay_photos_zoomed(long _self, long _selector, long scroll) -> long {
+    return objc.Attached(scroll, "okayZoomed")
+}
+
+// `done` on a swipe over the picture; while that is zoomed in, a finger moves it instead.
+function Swipe(ios.View scroll, long direction, own () => void done) {
+    objc.Id g = Gesture(scroll, "UISwipeGestureRecognizer", own (long _g) => {
+        if (objc.Number(scroll, "zoomScale") < 1.01) {
+            done()
+        }
+    })
+    objc.Send(g, "setDirection:", direction)
+}
+function Gesture(ios.View view, string_view kind, own (long) => void done) -> objc.Id {
+    objc.Id g = objc.Auto(objc.Send(objc.Send(objc.Class(kind), "alloc"), "initWithTarget:action:", objc.Target(view, done), objc.Selector("fire:")))
+    objc.Send(view, "addGestureRecognizer:", g)
+    return g
+}
+
+// Where in `view` the gesture is (x and y). locationInView: answers a struct, which a C function pointer of OkayScript
+// cannot take yet: NSInvocation writes it to memory.
+function PlaceOf(objc.Id gesture, ios.View view) -> objc.Rect {
+    long selector = objc.Selector("locationInView:")
+    objc.Id call = objc.Send(objc.Class("NSInvocation"), "invocationWithMethodSignature:", objc.Send(gesture, "methodSignatureForSelector:", selector))
+    long[1] about = [view]
+    double[2] place = [0.0, 0.0]
+    objc.Send(call, "setSelector:", selector)
+    unsafe {
+        objc.Send(call, "setArgument:atIndex:", &about[0] as long, 2)
+        objc.Send(call, "invokeWithTarget:", gesture)
+        objc.Send(call, "getReturnValue:", &place[0] as long)
+    }
+    return objc.Rect { x = place[0], y = place[1], width = 0.0, height = 0.0 }
+}

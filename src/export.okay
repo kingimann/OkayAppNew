@@ -36,7 +36,12 @@ public function Json(store.Store s, long now) -> string {
                     None => {}
                 }
                 Line(ref out, 3, "text", p.text.AsStr(), true)
-                Line(ref out, 3, "photo", p.photo.AsStr(), false)
+                List<model.Photo> pictures = model.PhotosOf(p)
+                Line(ref out, 3, "photo", p.photo.AsStr(), pictures.Length() > 0)
+                for (unsigned long i = 0; i < pictures.Length(); i++) {
+                    Line(ref out, 3, $"photo{i + 1}Description".AsStr(), pictures[i].description.AsStr(), true)
+                    Line(ref out, 3, $"photo{i + 1}".AsStr(), pictures[i].file.AsStr(), i + 1 < pictures.Length())
+                }
                 out.Append("    }")
             }
             None => {}
@@ -68,8 +73,8 @@ public function Photos(store.Store s) -> List<string> {
     foreach (id in s.By(me.handle.AsStr())) {
         match (s.PostOf(id)) {
             Has(p) => {
-                if (p.photo.Length() > 0) {
-                    out.Push(string(p.photo.AsStr()))
+                foreach (picture in model.PhotosOf(p)) {
+                    out.Push(string(picture.file.AsStr()))
                 }
             }
             None => {}
@@ -79,7 +84,7 @@ public function Photos(store.Store s) -> List<string> {
 }
 
 // Whether the app itself named the file `name` in its folder, where people can put files too: its photos ("post-" or
-// "face-", a UUID, ".jpg") and its copies of data it could not read ("okay-damaged-", digits, ".json").
+// "face-", a UUID, ".jpg" or "-small.jpg") and its copies of data it could not read ("okay-damaged-", digits, ".json").
 public function IsOurs(string_view name) -> bool {
     string_view copy = "okay-damaged-"
     if (name.StartsWith(copy) && name.EndsWith(".json") && name.length > copy.length + 5) {
@@ -90,7 +95,8 @@ public function IsOurs(string_view name) -> bool {
         }
         return true
     }
-    if (!(name.StartsWith("post-") || name.StartsWith("face-")) || !name.EndsWith(".jpg") || name.length != 45) {
+    bool small = name.length == 51 && name.EndsWith("-small.jpg")
+    if (!(name.StartsWith("post-") || name.StartsWith("face-")) || !(small || (name.length == 45 && name.EndsWith(".jpg")))) {
         return false
     }
     string_view id = name[5..41]

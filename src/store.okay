@@ -2,6 +2,7 @@ module store
 import marks
 import model
 import okay.json
+import okay.math as math
 import okay.unicode.chars
 
 // Everything the screens read and change. The data lives in one JSON text that the owner of the Store keeps (`keep`, false
@@ -156,7 +157,7 @@ public class Store {
     internal function Others(this, (model.Person) => bool wanted) -> List<string> {
         List<string> out = List<string>()
         foreach (p in w.people) {
-            if (!IsMe(p.handle.AsStr()) && wanted(p.Copy())) {
+            if (!IsMe(p.handle.AsStr()) && !IsHidden(p.handle.AsStr()) && wanted(p.Copy())) {
                 out.Push(string(p.handle.AsStr()))
             }
         }
@@ -219,7 +220,7 @@ public class Store {
     // Keeps `text` as that draft in place of the one before; only white space takes it away. False when it could not be kept.
     public function SetDraft(this, long parent, string_view text) -> bool {
         string_view t = if (text.Trim().length > 0) text else ""
-        if (DraftOf(parent).AsStr() == t || (parent != 0 && PostAt(parent) < 0)) {
+        if (DraftOf(parent).AsStr() == t || (parent != 0 && PostAt(math.Abs(parent)) < 0)) {
             return true
         }
         DropDraft(parent)
@@ -264,14 +265,34 @@ public class Store {
     }
     // A new post of mine (an answer to `parent`, or one that quotes `quote`, when that is not 0); its id, or 0 and the reason in `problem`.
     public function Add(this, string_view text, string_view photo, long parent, long now, ref string problem, long quote = 0) -> long {
+        List<model.Photo> photos = List<model.Photo>()
+        if (photo.length > 0) {
+            photos.Push(model.Photo { file = string(photo), thumb = string(""), description = string("") })
+        }
+        return AddPhotos(text, photos, parent, now, ref problem, quote)
+    }
+    // The same with several photos, whose files are already written: when it answers 0, the caller removes them.
+    public function AddPhotos(this, string_view text, List<model.Photo> photos, long parent, long now, ref string problem, long quote = 0) -> long {
         string_view t = text.Trim()
+        List<model.Photo> pictures = List<model.Photo>()
+        bool wordy = false
+        foreach (p in photos) {
+            model.Photo one = p.Copy()
+            one.description = string(p.description.AsStr().Trim())
+            wordy = wordy || model.CharacterCount(one.description.AsStr()) > model.kMaxDescription
+            pictures.Push(one)
+        }
         problem = string("")
         if (!Joined()) {
             problem = string("Join first.")
-        } else if (t.length == 0 && photo.length == 0) {
+        } else if (t.length == 0 && pictures.Length() == 0) {
             problem = string("Write something or add a photo.")
         } else if (model.CharacterCount(t) > model.kMaxPost) {
             problem = string("A post has up to 500 characters.")
+        } else if (pictures.Length() as long > model.kMaxPhotos) {
+            problem = string("A post has up to 4 photos.")
+        } else if (wordy) {
+            problem = string("A photo's description has up to 500 characters.")
         } else if (parent != 0 && PostAt(parent) < 0) {
             problem = string("The post you're answering was removed.")
         } else if (quote != 0 && PostAt(quote) < 0) {
@@ -284,10 +305,11 @@ public class Store {
         }
         long id = w.nextId
         w.nextId = id + 1
-        model.Post made = NewPost(id, w.me.AsStr(), t, photo, now, parent, 0)
+        model.Post made = NewPost(id, w.me.AsStr(), t, if (pictures.Length() > 0) pictures[0].file.AsStr() else "", now, parent, 0)
+        made.photos = pictures
         made.quote = quote
         w.posts.Push(made)
-        DropDraft(parent)
+        DropDraft(if (quote != 0) 0 - quote else parent)
         if (!Changed()) {
             problem = string(kNotSaved)
             return 0
@@ -316,8 +338,9 @@ public class Store {
             gone.Push(w.posts[i].id)
             long answered = w.posts[i].id
             DropDraft(answered)
-            if (w.posts[i].photo.Length() > 0) {
-                photos.Push(string(w.posts[i].photo.AsStr()))
+            DropDraft(0 - answered)
+            foreach (file in model.FilesOf(model.PhotosOf(w.posts[i]))) {
+                photos.Push(string(file.AsStr()))
             }
             w.posts.RemoveAt(i)
         }
@@ -545,7 +568,7 @@ public class Store {
     public function Tagged(this, string_view word) -> List<long> {
         List<long> out = List<long>()
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
-            if (marks.HasTag(w.posts[k - 1].text.AsStr(), word) && !IsBlockedPost(w.posts[k - 1].id)) {
+            if (marks.HasTag(w.posts[k - 1].text.AsStr(), word) && !IsHidden(w.posts[k - 1].author.AsStr()) && !IsBlockedPost(w.posts[k - 1].id)) {
                 out.Push(w.posts[k - 1].id)
             }
         }

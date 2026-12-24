@@ -14,11 +14,18 @@ public struct Person : json.Fields, Copying {
     public bool blocked = false    // by me: never followed, and seen nowhere
 }
 
+public struct Photo : json.Fields, Copying {
+    public string file         // a file name in the app's folder
+    public string thumb        // the same picture made smaller, for lists; "" when there is none
+    public string description  // for people who can't see it, or ""
+}
+
 public struct Post : json.Fields, Copying {
     public long id
     public string author       // a handle
     public string text
-    public string photo        // a file name, or ""
+    public string photo        // the first photo's file name, or ""
+    public List<Photo> photos = List<Photo>()   // all of them; empty in posts saved before there could be several: read PhotosOf
     public long at             // seconds since 1970
     public long parent         // the post this one answers, or 0
     public long likes          // from other people
@@ -40,6 +47,7 @@ public struct World : json.Fields {
 }
 
 // Words written but not posted: one for new posts (`parent` 0) and one for each post being answered.
+// (A draft of a post that quotes post n has `parent` -n.)
 public struct Draft : json.Fields, Copying {
     public long parent
     public string text
@@ -52,6 +60,31 @@ public const long kLookDark = 2
 public const long kMaxPost = 500
 public const long kMaxBio = 160
 public const long kMaxName = 40
+public const long kMaxPhotos = 4
+public const long kMaxDescription = 500
+
+// A post's photos, however it was saved.
+public function PhotosOf(Post p) -> List<Photo> {
+    List<Photo> out = List<Photo>()
+    foreach (photo in p.photos) {
+        out.Push(photo.Copy())
+    }
+    if (out.Length() == 0 && p.photo.Length() > 0) {
+        out.Push(Photo { file = string(p.photo.AsStr()), thumb = string(""), description = string("") })
+    }
+    return out
+}
+// Every file the photos are kept in.
+public function FilesOf(List<Photo> photos) -> List<string> {
+    List<string> out = List<string>()
+    foreach (photo in photos) {
+        out.Push(string(photo.file.AsStr()))
+        if (photo.thumb.Length() > 0) {
+            out.Push(string(photo.thumb.AsStr()))
+        }
+    }
+    return out
+}
 
 // Why `handle` cannot be used, in words, or "".
 public function HandleProblem(string_view handle) -> string {

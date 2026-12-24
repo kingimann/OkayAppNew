@@ -218,6 +218,7 @@ function TheExportHasMineOnly() {
 @test
 function OnlyFilesTheAppNamedAreItsOwn() {
     test.True(export.IsOurs("post-0A1B2C3D-0123-4567-89AB-0123456789AB.jpg"))
+    test.True(export.IsOurs("post-0A1B2C3D-0123-4567-89AB-0123456789AB-small.jpg"))
     test.True(export.IsOurs("face-0A1B2C3D-0123-4567-89AB-0123456789AB.jpg"))
     test.True(export.IsOurs("okay-damaged-1766570000.json"))
     foreach (name in ["", "post-", "post-card.jpg", "post-0A1B2C3D-0123-4567-89AB-0123456789AB.png", "okay.json",
