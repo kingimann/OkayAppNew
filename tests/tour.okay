@@ -20,7 +20,7 @@ export "C" function main(int argc, ptr<ptr<unsigned char>> argv) -> int {
 }
 
 function Next() {
-    ios.After(4.0, own () => {
+    ios.After(3.0, own () => {
         long now = step
         step = now + 1
         string bad = Do(now)
@@ -29,7 +29,7 @@ function Next() {
             print($"TOUR FAILED at step {now}: {bad}")
             return
         }
-        if (now == 13) {
+        if (now == kSteps) {
             print("TOUR PASSED")
             return
         }
@@ -41,7 +41,18 @@ function Need(string_view label) -> string {
     return if (ios.Find(ios.Window(), label) != 0) string("") else $"nothing on the screen says \"{label}\""
 }
 function Press(string_view label) -> string {
-    ios.View v = ios.Find(ios.Window(), label)
+    return PressIn(ios.Window(), label)
+}
+// The same in the row that shows the post `text`.
+function PressOn(string_view text, string_view label) -> string {
+    ios.View row = ios.Find(ios.Window(), text)
+    while (row != 0 && !objc.Is(row, "isKindOfClass:", objc.Class("UITableViewCell"))) {
+        row = objc.Send(row, "superview")
+    }
+    return if (row != 0) PressIn(row, label) else $"no post \"{text}\""
+}
+function PressIn(ios.View within, string_view label) -> string {
+    ios.View v = ios.Find(within, label)
     // a button's text is found as the label inside it: go up to the control
     while (v != 0 && !objc.Is(v, "isKindOfClass:", objc.Class("UIControl"))) {
         v = objc.Send(v, "superview")
@@ -81,10 +92,18 @@ function Both(string a, string b) -> string {
     return if (a.Length() > 0) string(a.AsStr()) else string(b.AsStr())
 }
 
+const string_view kMine = "My first post, from an app written in OkayScript! #hello"
+const string_view kRye = "Rye sourdough, day three. The starter finally smells like apples instead of regret. #baking"
+const long kSteps = 19
+
+// A picture is a step of its own: it is taken a moment after the line is printed.
+function Shot(string_view name) -> string {
+    print($"SHOT {name}")
+    return string("")
+}
 function Do(long now) -> string {
     switch (now) {
         case 1:
-            print("SHOT 1-welcome")
             return Press("Get started")
         case 2:
             string asked = Need("Write your name (up to 40 characters).")
@@ -92,42 +111,56 @@ function Do(long now) -> string {
             string handle = Type("Username", "sam")
             return Both(asked, Both(name, handle))
         case 3:
-            return Press("Get started")
+            return Shot("1-welcome")
         case 4:
-            print("SHOT 2-home")
-            return Need("Mara Lind")
+            return Press("Get started")
         case 5:
             return PressBar(objc.Send(Tabs(), "selectedViewController"))
         case 6:
-            string typed = Type("Post text", "My first post, from an app written in OkayScript! #hello")
-            print("SHOT 3-compose")
-            return typed
+            return Type("Post text", kMine)
         case 7:
-            return PressBar(objc.Send(Tabs(), "presentedViewController"))
+            return Shot("2-compose")
         case 8:
-            print("SHOT 4-posted")
-            string mine = Need("My first post, from an app written in OkayScript! #hello")
-            return Both(mine, Press("Like"))
+            return PressBar(objc.Send(Tabs(), "presentedViewController"))
         case 9:
-            string liked = Need("Unlike")
-            string saved = Press("Save")
-            ShowTab(1)
-            return Both(liked, saved)
+            string mine = Need(kMine)
+            return Both(mine, PressOn(kMine, "Like"))
         case 10:
-            string typed = Type("People, posts and #tags", "sourdough")
-            return typed
+            string liked = PressOn(kMine, "Save")
+            return Both(liked, Need("Unlike"))
         case 11:
-            print("SHOT 5-search")
-            string found = Need("Rye sourdough, day three. The starter finally smells like apples instead of regret. #baking")
-            ShowTab(2)
-            return found
+            return Shot("3-home")
         case 12:
-            print("SHOT 6-saved")
-            string kept = Need("My first post, from an app written in OkayScript! #hello")
+            ios.View list = ios.Find(ios.Window(), kRye)
+            while (list != 0 && !objc.Is(list, "isKindOfClass:", objc.Class("UITableView"))) {
+                list = objc.Send(list, "superview")
+            }
+            if (list == 0) {
+                return string("no list")
+            }
+            // the third row under the header: Rye, after my post and the welcome
+            objc.Send(list, "tableView:didSelectRowAtIndexPath:", list, objc.Send(objc.Class("NSIndexPath"), "indexPathForRow:inSection:", 3, 0))
+            return string("")
+        case 13:
+            string answer = Need("Save me a slice?")
+            return Both(answer, Shot("4-thread"))
+        case 14:
+            ShowTab(1)
+            return string("")
+        case 15:
+            return Type("People, posts and #tags", "sourdough")
+        case 16:
+            string found = Need(kRye)
+            return Both(found, Shot("5-search"))
+        case 17:
+            ShowTab(2)
+            return string("")
+        case 18:
+            string kept = Need(kMine)
             ShowTab(3)
             return kept
         default:
-            print("SHOT 7-profile")
-            return Need("Edit profile")
+            string edit = Need("Edit profile")
+            return Both(edit, Shot("6-profile"))
     }
 }

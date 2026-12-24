@@ -41,6 +41,6 @@ if [ $# -gt 1 ]; then
     kill -0 "$pid"
     xcrun simctl ui "$device" appearance dark
     sleep 2
-    xcrun simctl io "$device" screenshot build/shots/8-app-dark.png
+    xcrun simctl io "$device" screenshot build/shots/7-app-dark.png
     echo "the app is running"
 fi
