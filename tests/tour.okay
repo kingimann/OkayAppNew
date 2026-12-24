@@ -24,6 +24,15 @@ export "C" function main(int argc, ptr<ptr<unsigned char>> argv) -> int {
 
 function Next() {
     ios.After(3.0, own () => {
+        if (waiting) {
+            string taken = ios.PathOf("picture-taken")
+            if (!ios.FileExists(taken.AsStr())) {
+                Next()
+                return
+            }
+            ios.RemoveFile(taken.AsStr())
+            waiting = false
+        }
         long now = step
         step = now + 1
         string bad = Do(now)
@@ -99,8 +108,10 @@ const string_view kMine = "My first post, from an app written in OkayScript! #he
 const string_view kRye = "Rye sourdough, day three. The starter finally smells like apples instead of regret. #baking"
 const long kSteps = 28
 
-// A picture is a step of its own: it is taken a moment after the line is printed.
+// The step after waits until tests/simulator.sh has taken the picture and says so with a file in the app's folder.
+bool waiting = false
 function Shot(string_view name) -> string {
+    waiting = true
     print($"SHOT {name}")
     return string("")
 }
@@ -129,8 +140,8 @@ function Do(long now) -> string {
             string mine = Need(kMine)
             return Both(mine, PressOn(kMine, "Like"))
         case 10:
-            string liked = PressOn(kMine, "Save")
-            return Both(liked, Need("Unlike"))
+            string liked = Need("Unlike")   // first: the list is drawn again after a press
+            return Both(liked, PressOn(kMine, "Save"))
         case 11:
             return Shot("3-home")
         case 12:

@@ -378,7 +378,7 @@ function PostRow(store.Store s, ios.View screen, long id, bool opened = false) -
         ios.Add(column, box)
     }
 
-    ios.View actions = ios.Row(16.0)
+    ios.View actions = ios.Row(4.0)   // room for the numbers on a narrow phone
     ios.Add(actions, ios.SymbolButton("bubble.left", Count(s.ReplyCount(id)).AsStr(), "Reply", grey, own (ios.View _b) => { Compose(s, screen, id) }))
     bool reposted = p.reposted != 0
     ios.Add(actions, ios.SymbolButton("arrow.2.squarepath", "", if (reposted) "Undo repost" else "Repost",
