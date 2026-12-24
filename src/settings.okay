@@ -1,0 +1,171 @@
+module settings
+import model
+import store
+import export
+import okay.ios
+import okay.ios.objc
+
+// The Settings screen: light or dark, the example people, my posts as a file, and starting over.
+
+extern "C" {
+    function NSTemporaryDirectory() -> long
+}
+
+// The app shown light or dark, as chosen.
+public function Apply(store.Store s) {
+    objc.Send(ios.Window(), "setOverrideUserInterfaceStyle:", s.Look())
+}
+
+// `dataFile` is the name of the file the store is kept in.
+public function Settings(store.Store s, string_view dataFile) -> ios.View {
+    string data = string(dataFile)
+    return ios.Screen("Settings", own (ios.View screen) => {
+        ios.View grey = ios.Color("secondaryLabel")
+        ios.View column = ios.Column(12.0)
+
+        ios.Add(column, ios.Label("Appearance", ios.Style.Heading))
+        ios.View names = objc.New("NSMutableArray")   // in the order of model.kLook...
+        objc.Send(names, "addObject:", objc.Text("System"))
+        objc.Send(names, "addObject:", objc.Text("Light"))
+        objc.Send(names, "addObject:", objc.Text("Dark"))
+        ios.View look = objc.Auto(objc.Send(objc.Send(objc.Class("UISegmentedControl"), "alloc"), "initWithItems:", names))
+        objc.Send(look, "setSelectedSegmentIndex:", s.Look())
+        OnChange(look, own () => {
+            bool saved = s.SetLook(objc.Send(look, "selectedSegmentIndex"))
+            objc.Send(look, "setSelectedSegmentIndex:", s.Look())
+            Apply(s)
+            Told(screen, saved)
+        })
+        ios.Add(column, look)
+        Gap(column, look)
+
+        ios.View row = ios.Row(12.0)
+        ios.Add(row, ios.Label("Show example people", ios.Style.Heading))
+        ios.View shown = objc.New("UISwitch")
+        ios.SetLabel(shown, "Show example people")
+        objc.Send(shown, "setOn:", if (s.ExamplesHidden()) 0 else 1)
+        OnChange(shown, own () => {
+            bool saved = s.HideExamples(!objc.Is(shown, "isOn"))
+            objc.Send(shown, "setOn:", if (s.ExamplesHidden()) 0 else 1)
+            Told(screen, saved)
+        })
+        ios.Hug(shown)
+        ios.Add(row, shown)
+        ios.Add(column, row)
+        ios.View about = ios.Label("Off, they and their posts are left out of Home and Search. Your own posts and replies stay.", ios.Style.Detail, grey)
+        ios.Add(column, about)
+        Gap(column, about)
+
+        ios.Add(column, ios.FilledButton("Export my posts", own (ios.View b) => { Export(s, screen, b) }, true))
+        ios.View what = ios.Label("Your profile and posts as a file you can read, with your photos.", ios.Style.Detail, grey)
+        ios.Add(column, what)
+        Gap(column, what)
+
+        string file = string(data.AsStr())
+        ios.View erase = ios.FilledButton("Erase everything", own (ios.View _b) => { AskErase(s, screen, file.AsStr()) }, true)
+        objc.Send(erase, "setTintColor:", ios.Color("systemRed"))
+        ios.Add(column, erase)
+        Gap(column, erase)
+
+        string version = objc.String(objc.Send(objc.Send(objc.Class("NSBundle"), "mainBundle"), "objectForInfoDictionaryKey:", objc.Text("CFBundleShortVersionString")))
+        ios.Add(column, ios.Centered(ios.Label($"Okay {version}".AsStr(), ios.Style.Small, grey)))
+        ios.Add(column, ios.Centered(ios.Label("Everything stays on this phone.", ios.Style.Small, grey)))
+        ios.FillScrolling(ios.Body(screen), column, 20.0)
+    })
+}
+
+// More room under `view`, where a part of the screen ends.
+function Gap(ios.View column, ios.View view) {
+    objc.SendMixed(column, "setCustomSpacing:afterView:", view, 0, 28.0)
+}
+function OnChange(ios.View control, own () => void changed) {
+    ios.View t = objc.Target(control, own (long _sender) => { changed() })
+    objc.Send(control, "addTarget:action:forControlEvents:", t, objc.Selector("fire:"), 1 << 12)
+}
+function Told(ios.View screen, bool saved) {
+    if (!saved) {
+        ios.Ask(screen, "Not saved", store.kNotSaved, "", false, own () => {})
+    }
+}
+
+// ---- my posts as a file
+
+function ExportPath() -> string {
+    unsafe {
+        return objc.String(objc.Send(NSTemporaryDirectory(), "stringByAppendingPathComponent:", objc.Text(export.kFile)))
+    }
+}
+function Export(store.Store s, ios.View screen, ios.View button) {
+    string path = ExportPath()
+    if (!ios.WriteFile(path.AsStr(), export.Json(s, ios.UnixTime()).AsStr())) {
+        ios.Ask(screen, "Not exported", "The file couldn't be made. Your phone may be full: free some space and try again.", "", false, own () => {})
+        return
+    }
+    ios.View files = objc.New("NSMutableArray")
+    objc.Send(files, "addObject:", FileUrl(path.AsStr()))
+    foreach (photo in export.Photos(s)) {
+        string at = ios.PathOf(photo.AsStr())
+        if (ios.FileExists(at.AsStr())) {
+            objc.Send(files, "addObject:", FileUrl(at.AsStr()))
+        }
+    }
+    ios.View sheet = objc.Auto(objc.Send(objc.Send(objc.Class("UIActivityViewController"), "alloc"), "initWithActivityItems:applicationActivities:", files, 0))
+    ios.View over = objc.Send(sheet, "popoverPresentationController")   // where a wide screen shows it as a bubble
+    objc.Send(over, "setSourceView:", button)
+    ios.Present(screen, sheet)
+}
+function FileUrl(string_view path) -> ios.View {
+    return objc.Send(objc.Class("NSURL"), "fileURLWithPath:", objc.Text(path))
+}
+
+// ---- starting over
+
+function AskErase(store.Store s, ios.View screen, string_view dataFile) {
+    string data = string(dataFile)
+    ios.Ask(screen, "Erase everything?", "Your profile, your posts and their photos, your drafts, your settings, and what you liked, saved and followed will be removed from this phone. Copies kept of posts the app couldn't read go too.",
+            "Continue", true, own () => {
+        string file = string(data.AsStr())
+        ios.Ask(screen, "This can't be undone", "The app keeps no other copy. If you want to keep your posts, cancel and export them first.", "Erase everything", true, own () => {
+            Erase(s, screen, file.AsStr())
+        })
+    })
+}
+function Erase(store.Store s, ios.View screen, string_view dataFile) {
+    string data = ios.PathOf(dataFile)
+    if (!s.Erase(ios.UnixTime(), own () => Gone(data.AsStr()))) {
+        ios.Ask(screen, "Nothing was erased", "Your data couldn't be removed. Everything is still here. Close the app, open it and try again.", "", false, own () => {})
+        return
+    }
+    bool all = Gone(ExportPath().AsStr())
+    foreach (name in OwnFiles()) {
+        all = Gone(ios.PathOf(name.AsStr()).AsStr()) && all
+    }
+    if (all) {
+        ios.Restart()
+        return
+    }
+    ios.View a = objc.Send(objc.Class("UIAlertController"), "alertControllerWithTitle:message:preferredStyle:", objc.Text("Some files are left"),
+                           objc.Text("Your profile and posts were erased, but some files couldn't be removed. You can delete them in the Files app, under Okay."), 1)
+    objc.Send(a, "addAction:", objc.Send(objc.Class("UIAlertAction"), "actionWithTitle:style:handler:", objc.Text("OK"), 0,
+                                         objc.Block(own (long _action) => { ios.Restart() })))
+    ios.Present(screen, a)
+}
+// The file removed; true when there is none any more.
+function Gone(string_view path) -> bool {
+    ios.RemoveFile(path)
+    return !ios.FileExists(path)
+}
+// The files in the app's folder that the app named itself, also photos no post has any more.
+function OwnFiles() -> List<string> {
+    List<string> out = List<string>()
+    ios.View folder = objc.Send(objc.Text(ios.PathOf("x").AsStr()), "stringByDeletingLastPathComponent")
+    ios.View all = objc.Send(objc.Send(objc.Class("NSFileManager"), "defaultManager"), "contentsOfDirectoryAtPath:error:", folder, 0)
+    long n = objc.Send(all, "count")
+    for (long i = 0; i < n; i++) {
+        string name = objc.String(objc.Send(all, "objectAtIndex:", i))
+        if (export.IsOurs(name.AsStr())) {
+            out.Push(name)
+        }
+    }
+    return out
+}

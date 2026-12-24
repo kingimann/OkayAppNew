@@ -14,6 +14,7 @@ public class Store {
     internal List<Hook> hooks
     internal string kept       // the text `keep` took last
     internal bool damaged
+    internal Set<string> examples   // the handles of the people every phone starts with
 
     // The world in `saved` (what `keep` was given last time), or a new one with the example people when it is "" or cannot
     // be read (WasDamaged: keep a copy of it before changing anything).
@@ -22,6 +23,7 @@ public class Store {
         hooks = List<Hook>()
         hooks.Push(Hook { run = keep })
         damaged = false
+        examples = Handles(w.people)
         if (saved.length > 0) {
             try {
                 w = try json.Read<model.World>(saved)
@@ -176,11 +178,71 @@ public class Store {
     public function FollowingCount(this) -> long {
         long n = 0
         foreach (p in w.people) {
-            if (p.followed) {
+            if (p.followed && !IsHidden(p.handle.AsStr())) {
                 n++
             }
         }
         return n
+    }
+
+    // ---- settings and drafts
+
+    // Light or dark (one of model.kLook...). SetLook and HideExamples answer false when the change could not be kept.
+    public function Look(this) -> long {
+        return if (w.look == model.kLookLight || w.look == model.kLookDark) w.look else model.kLookSystem
+    }
+    public function SetLook(this, long look) -> bool {
+        w.look = look
+        return Changed()
+    }
+    // Hidden, the example people and their posts are not in Home, Find and FindPeople. Nothing of theirs is removed: a
+    // thread I answered in is still whole, and what I saved stays in Saved.
+    public function ExamplesHidden(this) -> bool {
+        return w.noExamples
+    }
+    public function HideExamples(this, bool hide) -> bool {
+        w.noExamples = hide
+        return Changed()
+    }
+    internal function IsHidden(this, string_view handle) -> bool {
+        return w.noExamples && !IsMe(handle) && examples.Has(string(handle))
+    }
+    // What I wrote before for a new post (`parent` 0) or an answer to `parent`, not posted yet; "" when nothing.
+    public function DraftOf(this, long parent) -> string {
+        foreach (d in w.drafts) {
+            if (d.parent == parent) {
+                return string(d.text.AsStr())
+            }
+        }
+        return string("")
+    }
+    // Keeps `text` as that draft in place of the one before; only white space takes it away. False when it could not be kept.
+    public function SetDraft(this, long parent, string_view text) -> bool {
+        string_view t = if (text.Trim().length > 0) text else ""
+        if (DraftOf(parent).AsStr() == t || (parent != 0 && PostAt(parent) < 0)) {
+            return true
+        }
+        DropDraft(parent)
+        if (t.length > 0) {
+            w.drafts.Push(model.Draft { parent = parent, text = string(t) })
+        }
+        return Changed()
+    }
+    internal function DropDraft(this, long parent) {
+        for (unsigned long i = w.drafts.Length(); i > 0; i--) {
+            if (w.drafts[i - 1].parent == parent) {
+                w.drafts.RemoveAt(i - 1)
+            }
+        }
+    }
+    // Everything forgotten, as on a new phone. `remove` takes away what `keep` keeps; when it answers false, nothing changes.
+    public function Erase(this, long now, own () => bool remove) -> bool {
+        if (!remove()) {
+            return false
+        }
+        w = Examples(now)
+        kept = json.Write(w)
+        return true
     }
 
     // ---- posts
@@ -225,6 +287,7 @@ public class Store {
         model.Post made = NewPost(id, w.me.AsStr(), t, photo, now, parent, 0)
         made.quote = quote
         w.posts.Push(made)
+        DropDraft(parent)
         if (!Changed()) {
             problem = string(kNotSaved)
             return 0
@@ -251,6 +314,8 @@ public class Store {
                 continue
             }
             gone.Push(w.posts[i].id)
+            long answered = w.posts[i].id
+            DropDraft(answered)
             if (w.posts[i].photo.Length() > 0) {
                 photos.Push(string(w.posts[i].photo.AsStr()))
             }
@@ -296,7 +361,7 @@ public class Store {
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
             model.Post p = w.posts[k - 1].Copy()
             model.Person by = PersonOf(p.author.AsStr())
-            bool seen = p.parent == 0 && (IsMe(p.author.AsStr()) || (by.followed && !by.muted))
+            bool seen = p.parent == 0 && !IsHidden(p.author.AsStr()) && (IsMe(p.author.AsStr()) || (by.followed && !by.muted))
             if ((seen || p.reposted != 0) && !by.blocked) {
                 out.Push(p.id)
             }
@@ -383,7 +448,7 @@ public class Store {
         }
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
             model.Post p = w.posts[k - 1].Copy()
-            if (chars.FoldCase(p.text.AsStr()).AsStr().Contains(want.AsStr()) && !IsBlockedPost(p.id)) {
+            if (!IsHidden(p.author.AsStr()) && chars.FoldCase(p.text.AsStr()).AsStr().Contains(want.AsStr()) && !IsBlockedPost(p.id)) {
                 out.Push(p.id)
             }
         }
@@ -397,7 +462,7 @@ public class Store {
         string want = chars.FoldCase(if (t.StartsWith("@")) t[1..t.length] else t)
         foreach (p in w.people) {
             bool hit = chars.FoldCase(p.name.AsStr()).AsStr().Contains(want.AsStr()) || p.handle.AsStr().Contains(want.AsStr())
-            if (!IsMe(p.handle.AsStr()) && !p.blocked && hit) {
+            if (!IsMe(p.handle.AsStr()) && !p.blocked && !IsHidden(p.handle.AsStr()) && hit) {
                 out.Push(string(p.handle.AsStr()))
             }
         }
@@ -499,6 +564,13 @@ struct Hook {
     public (string) => bool run
 }
 
+function Handles(List<model.Person> people) -> Set<string> {
+    Set<string> out = Set<string>()
+    foreach (p in people) {
+        bool _new = out.Add(string(p.handle.AsStr()))
+    }
+    return out
+}
 function NewPerson(string_view handle, string_view name, string_view bio, long color) -> model.Person {
     return model.Person { handle = string(handle), name = string(name), bio = string(bio), avatar = string(""), color = color,
                           followed = false }
