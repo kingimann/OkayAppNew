@@ -76,6 +76,10 @@ public function QuoteBox(store.Store s, long id, long lines) -> ios.View {
     objc.SendF(layer, "setBorderWidth:", 1.0)
     objc.Send(layer, "setBorderColor:", objc.Send(ios.Color("separator"), "CGColor"))
     ios.View grey = ios.Color("secondaryLabel")
+    if (s.IsBlockedPost(id)) {
+        ios.Add(box, ios.Label("Post from someone you blocked", ios.Style.Detail, grey))
+        return box
+    }
     match (s.PostOf(id)) {
         Has(p) => {
             model.Person who = s.PersonOf(p.author.AsStr())

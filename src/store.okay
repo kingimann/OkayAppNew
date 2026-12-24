@@ -117,11 +117,61 @@ public class Store {
     // Follow, SetLiked, SetSaved and Remove answer false when the change could not be kept.
     public function Follow(this, string_view handle, bool on) -> bool {
         long i = PersonAt(handle)
-        if (i < 0 || IsMe(handle)) {
+        if (i < 0 || IsMe(handle) || (on && w.people[i as unsigned long].blocked)) {
             return true
         }
         w.people.At(i as unsigned long).followed = on
         return Changed()
+    }
+    // Muted: their posts stay out of Home. False when it could not be kept.
+    public function SetMuted(this, string_view handle, bool on) -> bool {
+        long i = PersonAt(handle)
+        if (i < 0 || IsMe(handle)) {
+            return true
+        }
+        w.people.At(i as unsigned long).muted = on
+        return Changed()
+    }
+    // Blocked: no longer followed (nor again when unblocked), and seen nowhere. False when it could not be kept.
+    public function SetBlocked(this, string_view handle, bool on) -> bool {
+        long i = PersonAt(handle)
+        if (i < 0 || IsMe(handle)) {
+            return true
+        }
+        ref model.Person p = w.people.At(i as unsigned long)
+        p.blocked = on
+        if (on) {
+            p.followed = false
+        }
+        return Changed()
+    }
+    // Whether the post is by someone I blocked: a thread keeps its place but does not show it.
+    public function IsBlockedPost(this, long id) -> bool {
+        long i = PostAt(id)
+        return i >= 0 && PersonOf(w.posts[i as unsigned long].author.AsStr()).blocked
+    }
+    // The handles of the others that `wanted` says yes to.
+    internal function Others(this, (model.Person) => bool wanted) -> List<string> {
+        List<string> out = List<string>()
+        foreach (p in w.people) {
+            if (!IsMe(p.handle.AsStr()) && wanted(p.Copy())) {
+                out.Push(string(p.handle.AsStr()))
+            }
+        }
+        return out
+    }
+    public function Following(this) -> List<string> {
+        return Others((model.Person p) => p.followed)
+    }
+    public function NotFollowed(this) -> List<string> {
+        return Others((model.Person p) => !p.followed && !p.blocked)
+    }
+    // Muted ones who are blocked too are only in Blocked.
+    public function Muted(this) -> List<string> {
+        return Others((model.Person p) => p.muted && !p.blocked)
+    }
+    public function Blocked(this) -> List<string> {
+        return Others((model.Person p) => p.blocked)
     }
     public function FollowingCount(this) -> long {
         long n = 0
@@ -164,6 +214,8 @@ public class Store {
             problem = string("The post you're answering was removed.")
         } else if (quote != 0 && PostAt(quote) < 0) {
             problem = string("The post you're quoting was removed.")
+        } else if (IsBlockedPost(parent)) {
+            problem = string("You blocked the person you're answering.")
         }
         if (problem.Length() > 0) {
             return 0
@@ -238,12 +290,14 @@ public class Store {
 
     // ---- lists of posts, as ids
 
-    // My posts and those of the people I follow, without answers, and what I reposted, newest first.
+    // My posts and those of the people I follow and did not mute, without answers, and what I reposted, newest first.
     public function Home(this) -> List<long> {
         List<long> out = List<long>()
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
             model.Post p = w.posts[k - 1].Copy()
-            if (p.reposted != 0 || (p.parent == 0 && (IsMe(p.author.AsStr()) || PersonOf(p.author.AsStr()).followed))) {
+            model.Person by = PersonOf(p.author.AsStr())
+            bool seen = p.parent == 0 && (IsMe(p.author.AsStr()) || (by.followed && !by.muted))
+            if ((seen || p.reposted != 0) && !by.blocked) {
                 out.Push(p.id)
             }
         }
@@ -260,11 +314,39 @@ public class Store {
         }
         return out
     }
+    // The sections of a profile, newest first; empty for someone I blocked.
+    public function PostsBy(this, string_view handle) -> List<long> {
+        return Written(handle, false)
+    }
+    public function RepliesBy(this, string_view handle) -> List<long> {
+        return Written(handle, true)
+    }
+    internal function Written(this, string_view handle, bool answers) -> List<long> {
+        List<long> out = List<long>()
+        for (unsigned long k = w.posts.Length(); k > 0; k--) {
+            model.Post p = w.posts[k - 1].Copy()
+            if (p.author.AsStr() == handle && (p.parent != 0) == answers && !PersonOf(handle).blocked) {
+                out.Push(p.id)
+            }
+        }
+        return out
+    }
+    // What I liked, less posts of people I blocked. Only my own likes are known: empty for anyone else.
+    public function LikedBy(this, string_view handle) -> List<long> {
+        List<long> out = List<long>()
+        for (unsigned long k = w.posts.Length(); k > 0; k--) {
+            model.Post p = w.posts[k - 1].Copy()
+            if (IsMe(handle) && p.liked && !IsBlockedPost(p.id)) {
+                out.Push(p.id)
+            }
+        }
+        return out
+    }
     public function Saved(this) -> List<long> {
         List<long> out = List<long>()
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
             model.Post p = w.posts[k - 1].Copy()
-            if (p.saved) {
+            if (p.saved && !IsBlockedPost(p.id)) {
                 out.Push(p.id)
             }
         }
@@ -301,20 +383,21 @@ public class Store {
         }
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
             model.Post p = w.posts[k - 1].Copy()
-            if (chars.FoldCase(p.text.AsStr()).AsStr().Contains(want.AsStr())) {
+            if (chars.FoldCase(p.text.AsStr()).AsStr().Contains(want.AsStr()) && !IsBlockedPost(p.id)) {
                 out.Push(p.id)
             }
         }
         return out
     }
-    // The people whose name or handle has `words` in it (everyone but me for ""), as handles. A first '@' is passed over.
+    // The people whose name or handle has `words` in it (everyone for ""), as handles, without me and those I blocked. A
+    // first '@' is passed over.
     public function FindPeople(this, string_view words) -> List<string> {
         List<string> out = List<string>()
         string_view t = words.Trim()
         string want = chars.FoldCase(if (t.StartsWith("@")) t[1..t.length] else t)
         foreach (p in w.people) {
             bool hit = chars.FoldCase(p.name.AsStr()).AsStr().Contains(want.AsStr()) || p.handle.AsStr().Contains(want.AsStr())
-            if (!IsMe(p.handle.AsStr()) && hit) {
+            if (!IsMe(p.handle.AsStr()) && !p.blocked && hit) {
                 out.Push(string(p.handle.AsStr()))
             }
         }
@@ -364,11 +447,12 @@ public class Store {
     // Everything of one person's as By gives it; for me also what I reposted.
     public function OnProfile(this, string_view handle) -> List<long> {
         if (!IsMe(handle)) {
-            return By(handle)
+            return PostsBy(handle)
         }
         List<long> out = List<long>()
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
-            if (w.posts[k - 1].reposted != 0 || IsMe(w.posts[k - 1].author.AsStr())) {
+            bool mine = w.posts[k - 1].parent == 0 && IsMe(w.posts[k - 1].author.AsStr())
+            if ((mine || w.posts[k - 1].reposted != 0) && !IsBlockedPost(w.posts[k - 1].id)) {
                 out.Push(w.posts[k - 1].id)
             }
         }
@@ -396,7 +480,7 @@ public class Store {
     public function Tagged(this, string_view word) -> List<long> {
         List<long> out = List<long>()
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
-            if (marks.HasTag(w.posts[k - 1].text.AsStr(), word)) {
+            if (marks.HasTag(w.posts[k - 1].text.AsStr(), word) && !IsBlockedPost(w.posts[k - 1].id)) {
                 out.Push(w.posts[k - 1].id)
             }
         }

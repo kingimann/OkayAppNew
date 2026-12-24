@@ -59,7 +59,7 @@ function ARepostComesFirstOnceAndCanBeUndone() {
     test.Equal(Ids(s.Home()).AsStr(), $"{mine} 4 1 2 5 3".AsStr())
     test.Equal(Ids(s.OnProfile("ann")).AsStr(), $"{mine} 4 1 2".AsStr())
     test.Equal(Ids(s.By("ann")).AsStr(), $"{mine}".AsStr())
-    test.Equal(Ids(s.OnProfile("jonas")).AsStr(), "4 2")   // someone else's has only theirs
+    test.Equal(Ids(s.OnProfile("jonas")).AsStr(), "2")   // someone else's has only theirs; answers have a section of their own
     store.Store again = NewStore(disk)
     test.Equal(Ids(again.Home()).AsStr(), $"{mine} 4 1 2 5 3".AsStr())
     test.True(again.SetReposted(1, false))

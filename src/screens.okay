@@ -2,6 +2,7 @@ module screens
 import model
 import post_ui
 import store
+import people
 import okay.ios
 import okay.ios.objc
 import okay.math as math
@@ -114,7 +115,7 @@ class Source {
 }
 
 // A screen that is a list of posts: `header` makes a row above them (0 for none), and `empty` is said when there are none.
-// Tapping one opens it, but for `about`, the post the screen is about (0: none).
+// Tapping one opens it, but for `about`, the post the screen is about (0: none). With `empty` "" the header says it.
 function PostScreen(store.Store s, string_view title, string_view empty, own () => List<long> which, own (ios.View) => ios.View header, long about) -> ios.View {
     Shown shown = Shown()
     Source source = Source(which, header, empty)
@@ -129,7 +130,7 @@ function PostScreen(store.Store s, string_view title, string_view empty, own () 
                 if (head != 0) {
                     ios.Add(top, head)
                 }
-                if (shown.posts.Length() == 0) {
+                if (shown.posts.Length() == 0 && source.empty.Length() > 0) {
                     ios.View note = ios.Centered(ios.Label(source.empty.AsStr(), ios.Style.Body, ios.Color("secondaryLabel")))
                     ios.View around = ios.Column(0.0)
                     ios.Inset(around, 40.0, 32.0, 40.0, 32.0)
@@ -157,9 +158,12 @@ function PostScreen(store.Store s, string_view title, string_view empty, own () 
 }
 
 function Open(store.Store s, ios.View from, long id) {
+    if (s.IsBlockedPost(id)) {
+        return
+    }
     ios.View thread = PostScreen(s, "Post", "This post was removed.", own () => s.Thread(id), own (ios.View _s) => 0, id)
     ios.BarButton(thread, "arrowshape.turn.up.left", "Reply", false, own (ios.View _b) => {
-        if (!(s.PostOf(id) is None)) {
+        if (!(s.PostOf(id) is None) && !s.IsBlockedPost(id)) {
             Compose(s, thread, id)
         }
     })
@@ -184,13 +188,18 @@ function SearchScreen(store.Store s) -> ios.View {
                 return around
             }
             if (i < shown.people.Length()) {
+                if (people.IsHeading(shown.people[i].AsStr())) {
+                    return people.Heading(shown.people[i].AsStr())
+                }
                 return PersonRow(s, screen, shown.people[i].AsStr())
             }
             return PostRow(s, screen, shown.posts[i - shown.people.Length()])
         }, own (long row) => {
             unsigned long i = row as unsigned long
             if (i < shown.people.Length()) {
-                ios.Push(screen, ProfileScreen(s, shown.people[i].AsStr()))
+                if (!people.IsHeading(shown.people[i].AsStr())) {
+                    ios.Push(screen, ProfileScreen(s, shown.people[i].AsStr()))
+                }
             } else if (i - shown.people.Length() < shown.posts.Length()) {
                 Open(s, screen, shown.posts[i - shown.people.Length()])
             }
@@ -209,7 +218,7 @@ function SearchScreen(store.Store s) -> ios.View {
         ios.Fill(ios.Body(screen), column)
     })
     ios.OnAppear(made, own (ios.View screen) => {
-        shown.people = s.FindPeople(shown.words.AsStr())
+        shown.people = people.InSearch(s, shown.words.AsStr())
         shown.posts = s.Find(shown.words.AsStr())
         ios.Reload(ios.Attached(screen, "list"))
     })
@@ -219,8 +228,15 @@ function SearchScreen(store.Store s) -> ios.View {
 function ProfileScreen(store.Store s, string_view of) -> ios.View {
     string handle = string(of)
     string forPosts = string(of)
-    ios.View made = PostScreen(s, "Profile", "No posts yet.", own () => s.OnProfile(forPosts.AsStr()), own (ios.View screen) => {
+    people.Chosen chosen = people.Chosen()
+    ios.View made = PostScreen(s, "Profile", "", own () => people.SectionPosts(s, forPosts.AsStr(), chosen), own (ios.View screen) => {
         model.Person p = s.PersonOf(handle.AsStr())
+        if (!s.IsMe(p.handle.AsStr())) {
+            people.KeepMore(s, screen, p.handle.AsStr())
+        }
+        if (p.blocked) {
+            return people.BlockedProfile(s, screen, p.handle.AsStr())
+        }
         ios.View column = ios.Column(10.0)
         ios.Inset(column, 16.0, 16.0, 16.0, 16.0)
         ios.View top = ios.Row(12.0)
@@ -234,7 +250,8 @@ function ProfileScreen(store.Store s, string_view of) -> ios.View {
             ios.Add(column, ios.Label(p.bio.AsStr()))
         }
         if (s.IsMe(p.handle.AsStr())) {
-            ios.Add(column, ios.Label($"Following {s.FollowingCount()}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel")))
+            ios.Add(column, people.Link($"Following {s.FollowingCount()}".AsStr(), own (ios.View _b) => { ios.Push(screen, FollowingScreen(s)) }))
+            ios.Add(column, people.Link("Muted and blocked", own (ios.View _b) => { ios.Push(screen, people.MutedAndBlocked(s)) }))
             ios.Add(column, ios.FilledButton("Edit profile", own (ios.View _b) => { EditProfile(s, screen) }, true))
         } else {
             bool followed = p.followed
@@ -242,10 +259,19 @@ function ProfileScreen(store.Store s, string_view of) -> ios.View {
             ios.Add(column, ios.FilledButton(if (followed) "Following" else "Follow", own (ios.View _b) => {
                 Saved(screen, s.Follow(who.AsStr(), !followed))
             }, followed))
+            if (p.muted) {
+                ios.Add(column, ios.Label("Muted: their posts stay out of Home.", ios.Style.Detail, ios.Color("secondaryLabel")))
+            }
         }
+        people.AddSections(column, s, screen, p.handle.AsStr(), chosen)
         return column
     }, 0)
     return made
+}
+
+function FollowingScreen(store.Store s) -> ios.View {
+    return people.Following(s, own (ios.View screen, string handle) => PersonRow(s, screen, handle.AsStr()),
+                            own (ios.View screen, string handle) => { ios.Push(screen, ProfileScreen(s, handle.AsStr())) })
 }
 
 // ---- rows
@@ -297,6 +323,9 @@ function PostRow(store.Store s, ios.View screen, long id, bool opened = false) -
         None => {}
     }
     model.Person who = s.PersonOf(p.author.AsStr())
+    if (who.blocked) {
+        return people.BlockedPost()
+    }
     ios.View grey = ios.Color("secondaryLabel")
     ios.View row = ios.Row(12.0, true)
     ios.Inset(row, 12.0, 16.0, 4.0, 16.0)
@@ -316,7 +345,10 @@ function PostRow(store.Store s, ios.View screen, long id, bool opened = false) -
     ios.Hug(name)
     ios.Add(column, line)
     match (s.PostOf(p.parent)) {
-        Has(above) => ios.Add(column, ios.Label($"Replying to @{above.author}".AsStr(), ios.Style.Detail, grey))
+        Has(above) => {
+            string whom = if (s.IsBlockedPost(above.id)) string("someone you blocked") else $"@{above.author}"
+            ios.Add(column, ios.Label($"Replying to {whom}".AsStr(), ios.Style.Detail, grey))
+        }
         None => {}
     }
     if (p.text.Length() > 0) {

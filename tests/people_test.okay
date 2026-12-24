@@ -1,0 +1,188 @@
+module people_test
+import okay.test
+import store
+
+// The store's rules about people: sections of a profile, following, muting and blocking.
+
+class Disk {
+    public string text = string("")
+    public bool full = false
+}
+function NewStore(Disk disk) -> store.Store {
+    return store.Store(disk.text.AsStr(), 1000000, own (string t) => {
+        if (!disk.full) {
+            disk.text = string(t.AsStr())
+        }
+        return !disk.full
+    })
+}
+function Joined(Disk disk) -> store.Store {
+    store.Store s = NewStore(disk)
+    test.Equal(s.Join("Ann", "ann").AsStr(), "")
+    return s
+}
+function Add(store.Store s, string_view text, long parent) -> long {
+    string problem = string("")
+    return s.Add(text, "", parent, 1000001, ref problem)
+}
+function Ids(List<long> ids) -> string {
+    string out = string("")
+    foreach (id in ids) {
+        out = if (out.Length() == 0) $"{id}" else $"{out} {id}"
+    }
+    return out
+}
+function Names(List<string> handles) -> string {
+    return handles.Join(" ")
+}
+
+@test
+function AProfileHasPostsRepliesAndMyLikes() {
+    store.Store s = Joined(Disk())
+    long post = Add(s, "post", 0)
+    long reply = Add(s, "reply", 3)
+    long later = Add(s, "later", 0)
+    test.Equal(Ids(s.PostsBy("ann")).AsStr(), $"{later} {post}".AsStr())
+    test.Equal(Ids(s.RepliesBy("ann")).AsStr(), $"{reply}".AsStr())
+    test.Equal(Ids(s.PostsBy("jonas")).AsStr(), "2")
+    test.Equal(Ids(s.RepliesBy("jonas")).AsStr(), "4")
+    test.Equal(s.LikedBy("ann").Length(), 0)
+    test.True(s.SetLiked(1, true) && s.SetLiked(4, true))
+    test.Equal(Ids(s.LikedBy("ann")).AsStr(), "4 1")
+    test.Equal(s.LikedBy("jonas").Length(), 0)   // only my own
+}
+
+@test
+function MutedPeopleLeaveOnlyHome() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    test.Equal(Ids(s.Home()).AsStr(), "5 3 2")
+    test.True(s.SetMuted("jonas", true))
+    test.Equal(Ids(s.Home()).AsStr(), "5 3")
+    test.True(s.PersonOf("jonas").followed)
+    test.Equal(Ids(s.PostsBy("jonas")).AsStr(), "2")
+    test.Equal(Ids(s.Find("gloves")).AsStr(), "2")
+    test.Equal(Names(s.FindPeople("jonas")).AsStr(), "jonas")
+    test.Equal(Ids(s.Thread(3)).AsStr(), "3 4")
+    test.True(!s.IsBlockedPost(4))
+    store.Store again = NewStore(disk)
+    test.Equal(Names(again.Muted()).AsStr(), "jonas")
+    test.True(again.SetMuted("jonas", false))
+    test.Equal(Ids(again.Home()).AsStr(), "5 3 2")
+    test.Equal(again.Muted().Length(), 0)
+}
+
+@test
+function BlockedPeopleAreSeenNowhere() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    test.True(s.SetLiked(2, true) && s.SetSaved(2, true))
+    test.True(s.SetBlocked("jonas", true))
+    test.True(!s.PersonOf("jonas").followed)
+    test.Equal(s.FollowingCount(), 2)
+    test.Equal(Ids(s.Home()).AsStr(), "5 3")
+    test.Equal(s.Find("gloves").Length(), 0)
+    test.Equal(s.FindPeople("jonas").Length(), 0)
+    test.Equal(Names(s.FindPeople("")).AsStr(), "okay mara_bakes tidepool")
+    test.Equal(Names(s.NotFollowed()).AsStr(), "tidepool")
+    test.Equal(s.PostsBy("jonas").Length(), 0)
+    test.Equal(s.RepliesBy("jonas").Length(), 0)
+    test.Equal(s.LikedBy("ann").Length(), 0)
+    test.Equal(s.Saved().Length(), 0)
+    // a thread keeps the post's place, for the screen to say why it is not shown
+    test.Equal(Ids(s.Thread(3)).AsStr(), "3 4")
+    test.True(s.IsBlockedPost(4))
+    test.True(!s.IsBlockedPost(3))
+    test.True(!s.IsBlockedPost(999))
+
+    store.Store again = NewStore(disk)
+    test.Equal(Names(again.Blocked()).AsStr(), "jonas")
+    test.True(again.SetBlocked("jonas", false))
+    test.Equal(again.Blocked().Length(), 0)
+    test.True(!again.PersonOf("jonas").followed)   // to be followed again only by following
+    test.Equal(Ids(again.PostsBy("jonas")).AsStr(), "2")
+    test.Equal(Ids(again.LikedBy("ann")).AsStr(), "2")
+    test.Equal(Ids(again.Saved()).AsStr(), "2")
+}
+
+@test
+function ABlockedPersonIsNeitherFollowedNorAnswered() {
+    store.Store s = Joined(Disk())
+    s.SetBlocked("jonas", true)
+    test.True(s.Follow("jonas", true))
+    test.True(!s.PersonOf("jonas").followed)
+    string problem = string("")
+    test.Equal(s.Add("hello", "", 2, 1000001, ref problem), 0)
+    test.Equal(problem.AsStr(), "You blocked the person you're answering.")
+    s.SetBlocked("jonas", false)
+    s.Follow("jonas", true)
+    test.True(s.PersonOf("jonas").followed)
+    test.True(Add(s, "hello", 2) != 0)
+}
+
+@test
+function MutedAndBlockedTogetherIsListedAsBlocked() {
+    store.Store s = Joined(Disk())
+    s.SetMuted("jonas", true)
+    s.SetBlocked("jonas", true)
+    test.Equal(s.Muted().Length(), 0)
+    test.Equal(Names(s.Blocked()).AsStr(), "jonas")
+    s.SetBlocked("jonas", false)
+    test.Equal(Names(s.Muted()).AsStr(), "jonas")   // still muted
+}
+
+@test
+function NobodyMutesOrBlocksThemselves() {
+    store.Store s = Joined(Disk())
+    test.True(s.SetMuted("ann", true) && s.SetBlocked("ann", true))
+    test.True(s.SetMuted("nobody", true) && s.SetBlocked("nobody", true))
+    test.Equal(s.Muted().Length() + s.Blocked().Length(), 0)
+}
+
+@test
+function PeopleAreFollowedOrNot() {
+    store.Store s = Joined(Disk())
+    test.Equal(Names(s.Following()).AsStr(), "okay mara_bakes jonas")
+    test.Equal(Names(s.NotFollowed()).AsStr(), "tidepool")   // not me
+    s.Follow("tidepool", true)
+    s.Follow("okay", false)
+    test.Equal(Names(s.Following()).AsStr(), "mara_bakes jonas tidepool")
+    test.Equal(Names(s.NotFollowed()).AsStr(), "okay")
+}
+
+@test
+function MutingAndBlockingThatCannotBeKeptIsUndone() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    disk.full = true
+    test.True(!s.SetMuted("jonas", true))
+    test.True(!s.PersonOf("jonas").muted)
+    test.True(!s.SetBlocked("jonas", true))
+    test.True(!s.PersonOf("jonas").blocked)
+    test.True(s.PersonOf("jonas").followed)   // the unfollowing is undone too
+    test.Equal(Ids(s.Home()).AsStr(), "5 3 2")
+    disk.full = false
+    test.True(s.SetMuted("jonas", true) && s.SetBlocked("jonas", true))
+    disk.full = true
+    test.True(!s.SetBlocked("jonas", false))
+    test.Equal(Names(s.Blocked()).AsStr(), "jonas")
+    test.True(!s.SetMuted("jonas", false))
+    test.True(s.PersonOf("jonas").muted)
+}
+
+// What the version before muting and blocking wrote.
+const string_view kBefore = "{\"me\":\"ann\",\"nextId\":101,\"people\":[{\"handle\":\"okay\",\"name\":\"Okay\",\"bio\":\"Tips for this app. An example account.\",\"avatar\":\"\",\"color\":687206,\"followed\":false},{\"handle\":\"mara_bakes\",\"name\":\"Mara Lind\",\"bio\":\"Bread, mostly. An example account.\",\"avatar\":\"\",\"color\":12736282,\"followed\":false},{\"handle\":\"jonas\",\"name\":\"Jonas Okafor\",\"bio\":\"Trail runner and bad photographer. An example account.\",\"avatar\":\"\",\"color\":3108830,\"followed\":true},{\"handle\":\"tidepool\",\"name\":\"Priya Nair\",\"bio\":\"Marine biology student. An example account.\",\"avatar\":\"\",\"color\":11023247,\"followed\":false},{\"handle\":\"ann\",\"name\":\"Ann\",\"bio\":\"\",\"avatar\":\"\",\"color\":5987286,\"followed\":false}],\"posts\":[{\"id\":1,\"author\":\"tidepool\",\"text\":\"Found a nudibranch the size of my thumb this morning. Low tide is worth the alarm.\",\"photo\":\"\",\"at\":810000,\"parent\":0,\"likes\":41,\"liked\":false,\"saved\":false},{\"id\":2,\"author\":\"jonas\",\"text\":\"Ran the ridge before sunrise. Forgot gloves. Would do it again, with gloves.\",\"photo\":\"\",\"at\":907000,\"parent\":0,\"likes\":17,\"liked\":false,\"saved\":false},{\"id\":3,\"author\":\"mara_bakes\",\"text\":\"Rye sourdough, day three. The starter finally smells like apples instead of regret. #baking\",\"photo\":\"\",\"at\":970000,\"parent\":0,\"likes\":28,\"liked\":false,\"saved\":false},{\"id\":4,\"author\":\"jonas\",\"text\":\"Save me a slice?\",\"photo\":\"\",\"at\":972000,\"parent\":3,\"likes\":3,\"liked\":false,\"saved\":false},{\"id\":5,\"author\":\"okay\",\"text\":\"Welcome! Tap the pencil to write your first post. The people here are examples, and everything you do stays on this phone.\",\"photo\":\"\",\"at\":999400,\"parent\":0,\"likes\":5,\"liked\":false,\"saved\":false},{\"id\":100,\"author\":\"ann\",\"text\":\"mine\",\"photo\":\"\",\"at\":1000001,\"parent\":0,\"likes\":0,\"liked\":false,\"saved\":false}]}"
+
+@test
+function DataOfTheVersionBeforeStillLoads() {
+    Disk disk = Disk()
+    disk.text = string(kBefore)
+    store.Store s = NewStore(disk)
+    test.True(!s.WasDamaged())
+    test.True(s.IsMe("ann"))
+    test.Equal(Names(s.Following()).AsStr(), "jonas")
+    test.Equal(s.Muted().Length() + s.Blocked().Length(), 0)
+    test.Equal(Ids(s.Home()).AsStr(), "100 2")
+    test.True(s.SetBlocked("jonas", true))
+    test.Equal(Names(NewStore(disk).Blocked()).AsStr(), "jonas")
+}

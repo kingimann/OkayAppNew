@@ -13,6 +13,7 @@ the app has a server. Your posts and photos can be copied out with the Files app
 | `src/screens.okay` | the screens |
 | `src/post_ui.okay` | a post's coloured text, quote box, menu and edit sheet |
 | `src/marks.okay` | finds the #tags and @mentions in a text |
+| `src/people.okay` | lists of people, muting and blocking, the sections of a profile |
 | `src/store.okay`, `src/model.okay` | the data and its rules, which a server will take over |
 | `tests/store_test.okay`, `tests/feed_test.okay` | tests of those rules, run on a computer |
 | `tests/tour.okay` | the app using itself in the iPhone simulator |
