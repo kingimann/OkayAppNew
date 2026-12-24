@@ -1,0 +1,242 @@
+module people
+import model
+import store
+import okay.ios
+import okay.ios.objc
+
+// Screens and pieces of screens about people: the lists of those I follow, muted and blocked, the "more" menu of a
+// profile, and its sections. screens.okay uses this module, so what is needed from there is given as a function.
+
+// Says so when a change could not be saved (`saved` false), then brings the screen up to date.
+function Saved(ios.View screen, bool saved) {
+    if (!saved) {
+        ios.Ask(screen, "Not saved", store.kNotSaved, "", false, own () => {})
+    }
+    ios.Refresh(screen)
+}
+
+// ---- lists of people
+
+// What a list shows now and how it makes and opens a row (shared by its handlers).
+class Listed {
+    public List<string> handles = List<string>()
+    public () => List<string> which
+    public (ios.View, string) => ios.View row
+    public (ios.View, string) => void open
+    public string empty
+    public constructor(own () => List<string> people, own (ios.View, string) => ios.View make, own (ios.View, string) => void chosen, string_view nothing) {
+        which = people
+        row = make
+        open = chosen
+        empty = string(nothing)
+    }
+}
+
+function PeopleScreen(string_view title, string_view empty, own () => List<string> which, own (ios.View, string) => ios.View row, own (ios.View, string) => void open) -> ios.View {
+    Listed listed = Listed(which, row, open, empty)
+    ios.View made = ios.Screen(title, own (ios.View screen) => {
+        ios.View list = ios.Lines(own () => if (listed.handles.Length() == 0) 1 else listed.handles.Length() as long, own (long at) => {
+            if (listed.handles.Length() == 0) {
+                return Note(listed.empty.AsStr())
+            }
+            return listed.row(screen, string(listed.handles[at as unsigned long].AsStr()))
+        }, own (long at) => {
+            if (at < listed.handles.Length() as long) {
+                listed.open(screen, string(listed.handles[at as unsigned long].AsStr()))
+            }
+        })
+        ios.Attach(screen, "list", list)
+        ios.Fill(ios.Body(screen), list)
+    })
+    ios.OnAppear(made, own (ios.View screen) => {
+        listed.handles = listed.which()
+        ios.Reload(ios.Attached(screen, "list"))
+    })
+    return made
+}
+
+// Grey text in the middle of a row, for a list with nothing in it.
+public function Note(string_view text) -> ios.View {
+    ios.View around = ios.Column(0.0)
+    ios.Inset(around, 40.0, 32.0, 40.0, 32.0)
+    ios.Add(around, ios.Centered(ios.Label(text, ios.Style.Body, ios.Color("secondaryLabel"))))
+    return around
+}
+
+// The people I follow. `row` makes a person's row and `open` runs when it is tapped.
+public function Following(store.Store s, own (ios.View, string) => ios.View row, own (ios.View, string) => void open) -> ios.View {
+    return PeopleScreen("Following", "You don't follow anyone yet. Find people in Search.", own () => s.Following(), row, open)
+}
+
+// The people I muted or blocked, each with a button that ends it.
+public function MutedAndBlocked(store.Store s) -> ios.View {
+    return PeopleScreen("Muted and blocked", "People you mute or block show up here.", own () => {
+        List<string> all = s.Muted()
+        foreach (handle in s.Blocked()) {
+            all.Push(string(handle.AsStr()))
+        }
+        return all
+    }, own (ios.View screen, string handle) => {
+        model.Person p = s.PersonOf(handle.AsStr())
+        bool blocked = p.blocked
+        string who = string(handle.AsStr())
+        ios.View row = ios.Row(12.0)
+        ios.Inset(row, 10.0, 16.0, 10.0, 16.0)
+        ios.View names = ios.Column(2.0)
+        ios.Add(names, ios.Label(p.name.AsStr(), ios.Style.Heading))
+        ios.Add(names, ios.Label($"@{p.handle} · {if (blocked) "Blocked" else "Muted"}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel")))
+        ios.Add(row, names)
+        ios.View button = ios.FilledButton(if (blocked) "Unblock" else "Unmute", own (ios.View _b) => {
+            Saved(screen, if (blocked) s.SetBlocked(who.AsStr(), false) else s.SetMuted(who.AsStr(), false))
+        }, true)
+        ios.Hug(button)
+        ios.Add(row, button)
+        return row
+    }, own (ios.View _screen, string _handle) => {})
+}
+
+// ---- people in Search
+
+const string_view kToFollow = "People to follow"
+const string_view kFollowed = "People you follow"
+
+// The handles of the people Search shows for `words`. With nothing typed: those I do not follow yet, then the others, each
+// group after its heading (IsHeading), which stands in the list like a person.
+public function InSearch(store.Store s, string_view words) -> List<string> {
+    if (words.Trim().length > 0) {
+        return s.FindPeople(words)
+    }
+    List<string> out = List<string>()
+    AddGroup(ref out, kToFollow, s.NotFollowed())
+    AddGroup(ref out, kFollowed, s.Following())
+    return out
+}
+function AddGroup(ref List<string> out, string_view heading, List<string> handles) {
+    if (handles.Length() > 0) {
+        out.Push(string(heading))
+    }
+    foreach (handle in handles) {
+        out.Push(string(handle.AsStr()))
+    }
+}
+// (A handle has no spaces, so no person is taken for a heading.)
+public function IsHeading(string_view entry) -> bool {
+    return entry == kToFollow || entry == kFollowed
+}
+public function Heading(string_view text) -> ios.View {
+    ios.View row = ios.Column(0.0)
+    ios.Inset(row, 16.0, 16.0, 6.0, 16.0)
+    ios.View label = ios.Label(text, ios.Style.Heading)
+    objc.Send(label, "setAccessibilityTraits:", 1 << 16)   // UIAccessibilityTraitHeader
+    ios.Add(row, label)
+    return row
+}
+
+// ---- parts of a profile
+
+// Which section of a profile is chosen (0: posts, 1: replies, 2: likes), shared by its handlers.
+public class Chosen {
+    public long at = 0
+}
+// The posts of the chosen section.
+public function SectionPosts(store.Store s, string_view handle, Chosen chosen) -> List<long> {
+    switch (chosen.at) {
+        case 1:
+            return s.RepliesBy(handle)
+        case 2:
+            return s.LikedBy(handle)
+        default:
+            return s.PostsBy(handle)
+    }
+}
+// The control that chooses the section, added to `column`, and what to say when the section is empty.
+public function AddSections(ios.View column, store.Store s, ios.View screen, string_view handle, Chosen chosen) {
+    ios.View names = objc.New("NSMutableArray")
+    objc.Send(names, "addObject:", objc.Text("Posts"))
+    objc.Send(names, "addObject:", objc.Text("Replies"))
+    if (s.IsMe(handle)) {
+        objc.Send(names, "addObject:", objc.Text("Likes"))
+    }
+    ios.View control = objc.Auto(objc.Send(objc.Send(objc.Class("UISegmentedControl"), "alloc"), "initWithItems:", names))
+    objc.Send(control, "setSelectedSegmentIndex:", chosen.at)
+    ios.View target = objc.Target(control, own (ios.View c) => {
+        chosen.at = objc.Send(c, "selectedSegmentIndex")
+        ios.Refresh(screen)
+    })
+    objc.Send(control, "addTarget:action:forControlEvents:", target, objc.Selector("fire:"), 1 << 12)   // value changed
+    ios.Add(column, control)
+    if (SectionPosts(s, handle, chosen).Length() == 0) {
+        string_view nothing = "No posts yet."
+        if (chosen.at == 1) {
+            nothing = "No replies yet."
+        } else if (chosen.at == 2) {
+            nothing = "Posts you like show up here."
+        }
+        ios.Add(column, Note(nothing))
+    }
+}
+
+// A line of text that opens something: a plain button that starts where text does.
+public function Link(string_view text, own (ios.View) => void tapped) -> ios.View {
+    ios.View b = ios.Button(text, tapped)
+    objc.Send(b, "setContentHorizontalAlignment:", 4)   // leading
+    ios.Size(b, 0.0, 44.0)
+    return b
+}
+
+// All there is to see of a person I blocked.
+public function BlockedProfile(store.Store s, ios.View screen, string_view of) -> ios.View {
+    string handle = string(of)
+    ios.View column = ios.Column(16.0)
+    ios.Inset(column, 40.0, 32.0, 40.0, 32.0)
+    ios.Add(column, ios.Centered(ios.Label($"You blocked @{handle}".AsStr(), ios.Style.Heading)))
+    ios.Add(column, ios.FilledButton("Unblock", own (ios.View _b) => {
+        Saved(screen, s.SetBlocked(handle.AsStr(), false))
+    }, true))
+    return column
+}
+// What stands in a thread for a post of someone I blocked.
+public function BlockedPost() -> ios.View {
+    ios.View row = ios.Column(0.0)
+    ios.Inset(row, 16.0, 16.0, 16.0, 16.0)
+    ios.Add(row, ios.Label("Post from someone you blocked", ios.Style.Detail, ios.Color("secondaryLabel")))
+    return row
+}
+
+// The "more" button in the bar of someone else's profile: there while they are not blocked. Called each time the profile
+// is shown again, as they can be blocked and unblocked on other screens too.
+public function KeepMore(store.Store s, ios.View screen, string_view of) {
+    string handle = string(of)
+    ios.View bar = objc.Send(screen, "navigationItem")
+    bool there = objc.Send(bar, "rightBarButtonItem") != 0
+    bool blocked = s.PersonOf(of).blocked
+    if (blocked && there) {
+        objc.Send(bar, "setRightBarButtonItem:", 0)
+    } else if (!blocked && !there) {
+        ios.BarButton(screen, "ellipsis", "More", false, own (ios.View item) => { More(s, screen, item, handle.AsStr()) })
+    }
+}
+function More(store.Store s, ios.View screen, ios.View item, string_view of) {
+    bool muted = s.PersonOf(of).muted
+    string toMute = string(of)
+    string toBlock = string(of)
+    ios.View sheet = objc.Send(objc.Class("UIAlertController"), "alertControllerWithTitle:message:preferredStyle:", 0, 0, 0)
+    Choice(sheet, $"{if (muted) "Unmute" else "Mute"} @{of}".AsStr(), 0, own () => {
+        Saved(screen, s.SetMuted(toMute.AsStr(), !muted))
+    })
+    Choice(sheet, $"Block @{of}".AsStr(), 2, own () => {
+        string who = string(toBlock.AsStr())
+        ios.Ask(screen, $"Block @{who}?".AsStr(), "You'll stop following them and won't see their posts or find them in Search.", "Block", true, own () => {
+            Saved(screen, s.SetBlocked(who.AsStr(), true))
+        })
+    })
+    Choice(sheet, "Cancel", 1, own () => {})
+    // only where the sheet is a popover (iPad), which must point at something
+    objc.Send(objc.Send(sheet, "popoverPresentationController"), "setBarButtonItem:", item)
+    ios.Present(screen, sheet)
+}
+// A choice in a sheet; `style` 0: plain, 1: cancel, 2: destructive.
+function Choice(ios.View sheet, string_view title, long style, own () => void then) {
+    objc.Send(sheet, "addAction:", objc.Send(objc.Class("UIAlertAction"), "actionWithTitle:style:handler:", objc.Text(title), style,
+                                             objc.Block(own (long _action) => { then() })))
+}

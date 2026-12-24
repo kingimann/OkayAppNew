@@ -10,6 +10,8 @@ public struct Person : json.Fields, Copying {
     public string avatar       // a picture's file name in the app's folder, or "" for a coloured initial
     public long color          // 0xRRGGBB
     public bool followed       // by me
+    public bool muted = false      // by me: their posts stay out of Home
+    public bool blocked = false    // by me: never followed, and seen nowhere
 }
 
 public struct Post : json.Fields, Copying {
