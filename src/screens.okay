@@ -1,6 +1,8 @@
 module screens
 import model
 import store
+import drafts
+import settings
 import okay.ios
 import okay.ios.objc
 import okay.math as math
@@ -25,6 +27,7 @@ public function Root() -> ios.View {
         }
         return Welcome(s, $"Your saved posts couldn't be read. They were kept in the Files app, under Okay, as {copy}.".AsStr())
     }
+    settings.Apply(s)
     return if (s.Joined()) Home(s) else Welcome(s, "")
 }
 
@@ -81,6 +84,7 @@ function Home(store.Store s) -> ios.View {
     ios.BarButton(feed, "square.and.pencil", "New post", false, own (ios.View _b) => { Compose(s, feed, 0) })
     ios.View saved = PostScreen(s, "Saved", "Posts you save show up here.", own () => s.Saved(), own (ios.View _s) => 0, 0)
     ios.View mine = ProfileScreen(s, s.Me().handle.AsStr())
+    ios.BarButton(mine, "gearshape", "Settings", false, own (ios.View _b) => { ios.Push(mine, settings.Settings(s, kDataFile)) })
     List<ios.View> tabs = List<ios.View>()
     tabs.Push(ios.Navigation(feed))
     ios.TabItem(tabs[0], "Home", "house")
@@ -383,13 +387,15 @@ function Compose(store.Store s, ios.View from, long parent) {
                 None => {}
             }
         }
-        ios.View left = ios.Label($"{model.kMaxPost}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel"))
-        ios.View editor = ios.Editor("", own (ios.View e) => {
+        string draft = s.DraftOf(parent)
+        ios.View left = ios.Label($"{model.kMaxPost - model.CharacterCount(draft.AsStr())}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel"))
+        ios.View editor = ios.Editor(draft.AsStr(), own (ios.View e) => {
             long room = model.kMaxPost - model.CharacterCount(ios.TextOf(e).AsStr())
             ios.SetText(left, $"{room}".AsStr())
             ios.SetTextColor(left, ios.Color(if (room < 0) "systemRed" else "secondaryLabel"))
         })
         ios.SetLabel(editor, "Post text")
+        drafts.Writing writing = drafts.Watch(s, editor, parent)
         ios.Add(column, editor)
         ios.View picture = ios.Picture(0)
         ios.Size(picture, 0.0, 140.0)
@@ -410,14 +416,9 @@ function Compose(store.Store s, ios.View from, long parent) {
         ios.Add(column, tools)
         ios.FillAboveKeyboard(ios.Body(screen), column, 16.0)
         ios.BarText(screen, "Cancel", true, false, own (ios.View _b) => {
-            if (ios.TextOf(editor).AsStr().Trim().length == 0 && picked.image == 0) {
-                ios.Dismiss(screen, own () => {})
-                return
-            }
-            ios.Ask(screen, "Discard this post?", "What you wrote will be lost.", "Discard", true, own () => {
+            drafts.Cancel(s, writing, screen, from, picked.image != 0, own () => {
                 objc.Release(picked.image)
                 picked.image = 0
-                ios.Dismiss(screen, own () => {})
             })
         })
         ios.BarText(screen, "Post", false, true, own (ios.View _b) => {
@@ -443,6 +444,7 @@ function Compose(store.Store s, ios.View from, long parent) {
                 ios.Ask(screen, "Not posted", problem.AsStr(), "", false, own () => {})
                 return
             }
+            writing.over = true
             objc.Release(picked.image)
             picked.image = 0
             ios.Dismiss(screen, own () => { ios.Refresh(from) })

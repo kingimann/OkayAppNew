@@ -11,8 +11,10 @@ the app has a server. Your posts and photos can be copied out with the Files app
 |---|---|
 | `src/main.okay` | starts the app |
 | `src/screens.okay` | the screens |
+| `src/settings.okay`, `src/drafts.okay` | the Settings screen; what is written but not posted |
+| `src/export.okay` | my posts as a file to share, and which files of the app "Erase everything" removes |
 | `src/store.okay`, `src/model.okay` | the data and its rules, which a server will take over |
-| `tests/store_test.okay` | tests of those rules, run on a computer |
+| `tests/store_test.okay`, `tests/settings_test.okay` | tests of those rules, run on a computer |
 | `tests/tour.okay` | the app using itself in the iPhone simulator |
 | `ios/` | `Info.plist`, and the script that makes `Okay.app` |
 

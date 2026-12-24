@@ -1,0 +1,89 @@
+module drafts
+import store
+import okay.ios
+import okay.ios.objc
+
+// What is typed in the New post and Reply sheets, kept until it is posted or thrown away.
+
+// One sheet being written in (shared by its handlers).
+public class Writing {
+    public ios.View editor = 0
+    public long parent = 0
+    public bool over = false   // posted or closed: nothing more to keep
+}
+
+// Keeps what is in `editor` as the draft for `parent` whenever the person leaves the app: iOS may end it any time after
+// that without a word. When it cannot be kept then, the words are still in the editor.
+public function Watch(store.Store s, ios.View editor, long parent) -> Writing {
+    Writing writing = Writing()
+    writing.editor = editor
+    writing.parent = parent
+    // the target ends with the editor, and Apple's notification centre then forgets it
+    ios.View leaving = objc.Target(editor, own (long _note) => {
+        if (!writing.over) {
+            bool _kept = s.SetDraft(writing.parent, ios.TextOf(writing.editor).AsStr())
+        }
+    })
+    objc.Send(objc.Send(objc.Class("NSNotificationCenter"), "defaultCenter"), "addObserver:selector:name:object:", leaving,
+              objc.Selector("fire:"), objc.Text("UIApplicationWillResignActiveNotification"), 0)
+    return writing
+}
+
+// The sheet's Cancel: closes it at once when nothing is written, else asks what to do with it. `clear` runs before the
+// sheet closes.
+public function Cancel(store.Store s, Writing writing, ios.View sheet, ios.View from, bool photo, own () => void clear) {
+    bool words = ios.TextOf(writing.editor).AsStr().Trim().length > 0
+    Closing closing = Closing(clear)
+    if (!words && !photo) {
+        Discard(s, writing, sheet, from, closing)
+        return
+    }
+    string_view text = "You can keep what you wrote as a draft and go on with it later."
+    if (photo && words) {
+        text = "A draft keeps only your words. The photo you picked will be lost."
+    } else if (photo) {
+        text = "A draft keeps only words, so the photo you picked will be lost."
+    }
+    ios.View a = objc.Send(objc.Class("UIAlertController"), "alertControllerWithTitle:message:preferredStyle:",
+                           objc.Text(if (words) "Save this as a draft?" else "Discard this post?"), objc.Text(text), 1)
+    if (words) {
+        Choice(a, "Save draft", 0, own () => {
+            if (!s.SetDraft(writing.parent, ios.TextOf(writing.editor).AsStr())) {
+                ios.Ask(sheet, "Not saved", store.kNotSaved, "", false, own () => {})
+                return
+            }
+            writing.over = true
+            closing.clear()
+            ios.Dismiss(sheet, own () => {})
+        })
+    }
+    Choice(a, "Discard", 2, own () => { Discard(s, writing, sheet, from, closing) })
+    Choice(a, "Keep writing", 1, own () => {})
+    ios.Present(sheet, a)
+}
+
+class Closing {
+    public () => void clear
+    public constructor(own () => void run) {
+        clear = run
+    }
+}
+
+// `style`: 0 plain, 1 the one that changes nothing, 2 red.
+function Choice(ios.View alert, string_view title, long style, own () => void then) {
+    objc.Send(alert, "addAction:", objc.Send(objc.Class("UIAlertAction"), "actionWithTitle:style:handler:", objc.Text(title), style,
+                                             objc.Block(own (long _action) => { then() })))
+}
+
+// Closes the sheet and forgets its draft. A full phone must not keep the person in the sheet, so that is told afterwards.
+function Discard(store.Store s, Writing writing, ios.View sheet, ios.View from, Closing closing) {
+    writing.over = true
+    bool gone = s.SetDraft(writing.parent, "")
+    closing.clear()
+    ios.Dismiss(sheet, own () => {
+        if (!gone) {
+            ios.Ask(from, "The draft is still there", "An earlier draft couldn't be removed. Your phone may be full: free some space and try again.",
+                    "", false, own () => {})
+        }
+    })
+}

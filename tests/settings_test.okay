@@ -1,0 +1,229 @@
+module settings_test
+import okay.json
+import okay.test
+import export
+import model
+import store
+
+// The rules of the Settings screen, drafts and the export.
+
+class Disk {
+    public string text = string("")
+    public bool full = false
+}
+function NewStore(Disk disk) -> store.Store {
+    return store.Store(disk.text.AsStr(), 1000000, own (string t) => {
+        if (!disk.full) {
+            disk.text = string(t.AsStr())
+        }
+        return !disk.full
+    })
+}
+function Joined(Disk disk) -> store.Store {
+    store.Store s = NewStore(disk)
+    test.Equal(s.Join("Ann", "ann").AsStr(), "")
+    return s
+}
+function Add(store.Store s, string_view text, string_view photo, long parent) -> long {
+    string problem = string("")
+    long id = s.Add(text, photo, parent, 1000100, ref problem)
+    test.Equal(problem.AsStr(), "")
+    return id
+}
+
+// What the version before settings and drafts wrote.
+const string_view kOlder = "{\"me\":\"ann\",\"nextId\":101,\"people\":[{\"handle\":\"jonas\",\"name\":\"Jonas\",\"bio\":\"\",\"avatar\":\"\",\"color\":1,\"followed\":true},{\"handle\":\"ann\",\"name\":\"Ann\",\"bio\":\"\",\"avatar\":\"\",\"color\":2,\"followed\":false}],\"posts\":[{\"id\":2,\"author\":\"jonas\",\"text\":\"ridge\",\"photo\":\"\",\"at\":5,\"parent\":0,\"likes\":17,\"liked\":true,\"saved\":false},{\"id\":100,\"author\":\"ann\",\"text\":\"mine\",\"photo\":\"\",\"at\":9,\"parent\":2,\"likes\":0,\"liked\":false,\"saved\":false}]}"
+
+@test
+function DataOfTheVersionBeforeStillLoads() {
+    Disk disk = Disk()
+    disk.text = string(kOlder)
+    store.Store s = NewStore(disk)
+    test.True(!s.WasDamaged() && s.IsMe("ann"))
+    test.Equal(s.Look(), model.kLookSystem)
+    test.True(!s.ExamplesHidden())
+    test.Equal(s.DraftOf(0).AsStr(), "")
+    test.Equal(s.By("ann")[0], 100)
+    test.True(s.SetDraft(2, "more"))
+    test.Equal(NewStore(disk).DraftOf(2).AsStr(), "more")
+}
+
+@test
+function TheLookIsKept() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    test.True(s.SetLook(model.kLookDark))
+    test.Equal(NewStore(disk).Look(), model.kLookDark)
+    disk.full = true
+    test.True(!s.SetLook(model.kLookLight))
+    test.Equal(s.Look(), model.kLookDark)
+    disk.full = false
+    test.True(s.SetLook(7))   // no such look
+    test.Equal(s.Look(), model.kLookSystem)
+}
+
+@test
+function HiddenExamplesComeBack() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    long mine = Add(s, "sourdough of mine", "", 0)
+    long answer = Add(s, "Yes, a slice", "", 4)
+    test.True(s.HideExamples(true))
+    store.Store again = NewStore(disk)
+    test.True(again.ExamplesHidden())
+    test.Equal(again.Home().Length(), 1)
+    test.Equal(again.Home()[0], mine)
+    test.Equal(again.Find("sourdough").Length(), 1)
+    test.Equal(again.FindPeople("").Length(), 0)
+    test.Equal(again.FindPeople("jonas").Length(), 0)
+    test.Equal(again.FollowingCount(), 0)
+    test.Equal(again.By("ann").Length(), 2)
+    test.Equal(again.Thread(answer).Length(), 3)   // what I answered is there to read
+    test.True(again.HideExamples(false))
+    test.Equal(again.Home().Length(), 4)
+    test.Equal(again.Find("sourdough").Length(), 2)
+    test.Equal(again.FindPeople("").Length(), 4)
+    test.Equal(again.FollowingCount(), 3)
+    disk.full = true
+    test.True(!again.HideExamples(true))
+    test.True(!again.ExamplesHidden())
+}
+
+@test
+function DraftsAreOnePerPlace() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    test.True(s.SetDraft(0, "first try"))
+    test.True(s.SetDraft(0, "second try "))
+    test.True(s.SetDraft(3, "an answer"))
+    test.True(s.SetDraft(999, "to nothing"))
+    store.Store again = NewStore(disk)
+    test.Equal(again.DraftOf(0).AsStr(), "second try ")
+    test.Equal(again.DraftOf(3).AsStr(), "an answer")
+    test.Equal(again.DraftOf(4).AsStr(), "")
+    test.Equal(again.DraftOf(999).AsStr(), "")
+    test.True(again.SetDraft(0, " \n"))
+    test.Equal(NewStore(disk).DraftOf(0).AsStr(), "")
+    test.Equal(NewStore(disk).DraftOf(3).AsStr(), "an answer")
+}
+
+@test
+function PostingAndRemovingEndDrafts() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    s.SetDraft(0, "new")
+    s.SetDraft(3, "answer")
+    long id = Add(s, "new", "", 0)
+    test.Equal(s.DraftOf(0).AsStr(), "")
+    test.Equal(s.DraftOf(3).AsStr(), "answer")
+    long under = Add(s, "under", "", id)
+    s.SetDraft(id, "one")
+    s.SetDraft(under, "two")
+    disk.full = true
+    List<string> photos = List<string>()
+    test.True(!s.Remove(id, ref photos))
+    test.Equal(s.DraftOf(id).AsStr(), "one")
+    disk.full = false
+    test.True(s.Remove(id, ref photos))
+    test.Equal(s.DraftOf(id).AsStr(), "")
+    test.Equal(s.DraftOf(under).AsStr(), "")
+    test.Equal(s.DraftOf(3).AsStr(), "answer")
+}
+
+@test
+function ADraftThatCannotBeKeptIsUndone() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    s.SetDraft(0, "kept")
+    disk.full = true
+    test.True(!s.SetDraft(0, "lost"))
+    test.Equal(s.DraftOf(0).AsStr(), "kept")
+    test.True(!s.SetDraft(0, ""))
+    test.Equal(s.DraftOf(0).AsStr(), "kept")
+    test.True(s.SetDraft(0, "kept"))   // nothing to write
+    string problem = string("")
+    test.Equal(s.Add("kept", "", 0, 5, ref problem), 0)
+    test.Equal(s.DraftOf(0).AsStr(), "kept")   // not posted, so still a draft
+}
+
+@test
+function ErasingForgetsAllOrNothing() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    long id = Add(s, "mine", "", 0)
+    s.SetDraft(0, "draft")
+    s.SetLook(model.kLookDark)
+    s.HideExamples(true)
+    test.True(!s.Erase(1000200, own () => false))
+    test.True(s.IsMe("ann") && !(s.PostOf(id) is None) && s.ExamplesHidden())
+    test.Equal(s.DraftOf(0).AsStr(), "draft")
+    test.True(s.Erase(1000200, own () => {
+        disk.text = string("")
+        return true
+    }))
+    test.Equal(disk.text.AsStr(), "")   // nothing written back
+    test.True(!s.Joined() && s.PostOf(id) is None && !s.ExamplesHidden())
+    test.Equal(s.DraftOf(0).AsStr(), "")
+    test.Equal(s.Look(), model.kLookSystem)
+    disk.full = true
+    test.True(!s.SetLiked(1, true))   // undone to the new world, not to the erased one
+    test.True(!s.Joined())
+}
+
+// The export read back, as any other program would.
+struct Read : json.Fields {
+    public string exported
+    public ReadProfile profile
+    public List<ReadPost> posts
+}
+struct ReadProfile : json.Fields {
+    public string name
+    public string username
+    public string bio
+    public string photo
+}
+struct ReadPost : json.Fields {
+    public string written
+    public string replyTo
+    public string replyToText
+    public string text
+    public string photo
+}
+
+@test
+function TheExportHasMineOnly() {
+    store.Store s = Joined(Disk())
+    test.True(export.Json(s, 0).AsStr().Contains("\"posts\": []"))
+    test.Equal(s.EditMe("Ann \"A\"", "Line one\nline two", "face-1.jpg").AsStr(), "")
+    Add(s, "Hej 🌊", "post-1.jpg", 0)
+    Add(s, "Yes", "", 3)
+    string text = export.Json(s, 86400)
+    try {
+        Read r = try json.Read<Read>(text.AsStr())
+        test.Equal(r.exported.AsStr(), "1970-01-02T00:00:00Z")
+        test.Equal(r.profile.name.AsStr(), "Ann \"A\"")
+        test.Equal(r.profile.bio.AsStr(), "Line one\nline two")
+        test.Equal(r.posts.Length(), 2)
+        test.Equal(r.posts[0].replyTo.AsStr(), "@mara_bakes")
+        test.True(r.posts[0].replyToText.AsStr().StartsWith("Rye"))
+        test.Equal(r.posts[1].text.AsStr(), "Hej 🌊")
+        test.Equal(r.posts[1].photo.AsStr(), "post-1.jpg")
+        test.Equal(r.posts[1].written.AsStr(), "1970-01-12T13:48:20Z")
+    } catch (json.ReadError e) {
+        test.True(false)
+    }
+    test.Equal(export.Photos(s).Join(",").AsStr(), "face-1.jpg,post-1.jpg")
+}
+
+@test
+function OnlyFilesTheAppNamedAreItsOwn() {
+    test.True(export.IsOurs("post-0A1B2C3D-0123-4567-89AB-0123456789AB.jpg"))
+    test.True(export.IsOurs("face-0A1B2C3D-0123-4567-89AB-0123456789AB.jpg"))
+    test.True(export.IsOurs("okay-damaged-1766570000.json"))
+    foreach (name in ["", "post-", "post-card.jpg", "post-0A1B2C3D-0123-4567-89AB-0123456789AB.png", "okay.json",
+                      "post-0a1b2c3d-0123-4567-89ab-0123456789ab.jpg", "scan-0A1B2C3D-0123-4567-89AB-0123456789AB.jpg",
+                      "post-0A1B2C3D-0123-4567-89AB-0123456789A/.jpg", "post-0A1B2C3D001230456708900AB0123456789AB.jpg",
+                      "okay-damaged-.json", "okay-damaged-1/2.json", "okay-damaged-notes.json", "holiday.jpg"]) {
+        test.True(!export.IsOurs(name))
+    }
+}

@@ -1,0 +1,106 @@
+module export
+import model
+import store
+import okay.json
+import okay.time
+
+// What leaves the app or is removed from it as a whole: my profile and posts as a file people can read, and which files
+// in the app's folder are the app's own.
+
+// The export's name in the temporary folder.
+public const string_view kFile = "okay-export.json"
+
+// My profile and posts, newest first, as JSON with one thing on a line. Photos are named by their files.
+public function Json(store.Store s, long now) -> string {
+    model.Person me = s.Me()
+    string out = string("{\n")
+    Line(ref out, 1, "exported", Time(now).AsStr(), true)
+    out.Append("  \"profile\": {\n")
+    Line(ref out, 2, "name", me.name.AsStr(), true)
+    Line(ref out, 2, "username", me.handle.AsStr(), true)
+    Line(ref out, 2, "bio", me.bio.AsStr(), true)
+    Line(ref out, 2, "photo", me.avatar.AsStr(), false)
+    out.Append("  },\n  \"posts\": [")
+    bool first = true
+    foreach (id in s.By(me.handle.AsStr())) {
+        match (s.PostOf(id)) {
+            Has(p) => {
+                out.Append(if (first) "\n    {\n" else ",\n    {\n")
+                first = false
+                Line(ref out, 3, "written", Time(p.at).AsStr(), true)
+                match (s.PostOf(p.parent)) {
+                    Has(above) => {
+                        Line(ref out, 3, "replyTo", $"@{above.author}".AsStr(), true)
+                        Line(ref out, 3, "replyToText", above.text.AsStr(), true)
+                    }
+                    None => {}
+                }
+                Line(ref out, 3, "text", p.text.AsStr(), true)
+                Line(ref out, 3, "photo", p.photo.AsStr(), false)
+                out.Append("    }")
+            }
+            None => {}
+        }
+    }
+    out.Append(if (first) "]\n}\n" else "\n  ]\n}\n")
+    return out
+}
+function Line(ref string out, long deep, string_view key, string_view value, bool more) {
+    for (long i = 0; i < deep; i++) {
+        out.Append("  ")
+    }
+    json.AppendQuoted(ref out, key)
+    out.Append(": ")
+    json.AppendQuoted(ref out, value)
+    out.Append(if (more) ",\n" else "\n")
+}
+function Time(long at) -> string {
+    return time.FromUnix(at).Iso()
+}
+
+// The file names of my picture and my posts' photos.
+public function Photos(store.Store s) -> List<string> {
+    List<string> out = List<string>()
+    model.Person me = s.Me()
+    if (me.avatar.Length() > 0) {
+        out.Push(string(me.avatar.AsStr()))
+    }
+    foreach (id in s.By(me.handle.AsStr())) {
+        match (s.PostOf(id)) {
+            Has(p) => {
+                if (p.photo.Length() > 0) {
+                    out.Push(string(p.photo.AsStr()))
+                }
+            }
+            None => {}
+        }
+    }
+    return out
+}
+
+// Whether the app itself named the file `name` in its folder, where people can put files too: its photos ("post-" or
+// "face-", a UUID, ".jpg") and its copies of data it could not read ("okay-damaged-", digits, ".json").
+public function IsOurs(string_view name) -> bool {
+    string_view copy = "okay-damaged-"
+    if (name.StartsWith(copy) && name.EndsWith(".json") && name.length > copy.length + 5) {
+        foreach (c in name[copy.length..name.length - 5]) {
+            if (c < '0' || c > '9') {
+                return false
+            }
+        }
+        return true
+    }
+    if (!(name.StartsWith("post-") || name.StartsWith("face-")) || !name.EndsWith(".jpg") || name.length != 45) {
+        return false
+    }
+    string_view id = name[5..41]
+    for (unsigned long i = 0; i < id.length; i++) {
+        unsigned char c = id[i]
+        bool dash = i == 8 || i == 13 || i == 18 || i == 23
+        bool hex = (c >= 48 && c <= 57) || (c >= 65 && c <= 70)   // NSUUID writes capitals
+        if (if (dash) c != 45 else !hex) {
+            return false
+        }
+    }
+    return true
+}

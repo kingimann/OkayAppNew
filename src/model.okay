@@ -29,7 +29,20 @@ public struct World : json.Fields {
     public long nextId
     public List<Person> people
     public List<Post> posts    // oldest first
+    public long look = 0       // light or dark: one of kLook...
+    public bool noExamples = false   // the example people are hidden
+    public List<Draft> drafts = List<Draft>()
 }
+
+// Words written but not posted: one for new posts (`parent` 0) and one for each post being answered.
+public struct Draft : json.Fields, Copying {
+    public long parent
+    public string text
+}
+
+public const long kLookSystem = 0   // UIKit's numbers for them (UIUserInterfaceStyle)
+public const long kLookLight = 1
+public const long kLookDark = 2
 
 public const long kMaxPost = 500
 public const long kMaxBio = 160
