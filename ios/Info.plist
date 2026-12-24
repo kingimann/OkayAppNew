@@ -13,6 +13,7 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>MinimumOSVersion</key><string>15.0</string>
     <key>LSRequiresIPhoneOS</key><true/>
+    <key>NSPhotoLibraryAddUsageDescription</key><string>Okay adds a photo to your library when you choose Save Image.</string>
     <key>UIFileSharingEnabled</key><true/>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
     <key>UIDeviceFamily</key><array><integer>1</integer></array>

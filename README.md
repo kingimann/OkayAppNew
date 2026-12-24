@@ -3,7 +3,7 @@
 A small social app for iPhone, written entirely in [OkayScript](https://github.com/kingimann/okayscript): a native app
 made of Apple's own controls, with no web view and no Swift.
 
-You pick a name and a username, then write posts with text and a photo, reply, like, save, search, follow people and edit
+You pick a name and a username, then write posts with text and up to four photos (each with a description for people who can't see it), reply, like, save, search, follow people and edit
 your profile. **For now everything stays on the phone.** The people already there are examples; posts reach nobody else until
 the app has a server. Your posts and photos can be copied out with the Files app, under Okay.
 
@@ -11,8 +11,9 @@ the app has a server. Your posts and photos can be copied out with the Files app
 |---|---|
 | `src/main.okay` | starts the app |
 | `src/screens.okay` | the screens |
+| `src/photos.okay` | photos in posts: choosing and describing them, the feed's pictures, the full-screen viewer |
 | `src/store.okay`, `src/model.okay` | the data and its rules, which a server will take over |
-| `tests/store_test.okay` | tests of those rules, run on a computer |
+| `tests/store_test.okay`, `tests/photos_test.okay` | tests of those rules, run on a computer |
 | `tests/tour.okay` | the app using itself in the iPhone simulator |
 | `ios/` | `Info.plist`, and the script that makes `Okay.app` |
 

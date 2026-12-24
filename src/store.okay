@@ -151,14 +151,34 @@ public class Store {
     }
     // A new post of mine (an answer to `parent` when that is not 0); its id, or 0 and the reason in `problem`.
     public function Add(this, string_view text, string_view photo, long parent, long now, ref string problem) -> long {
+        List<model.Photo> photos = List<model.Photo>()
+        if (photo.length > 0) {
+            photos.Push(model.Photo { file = string(photo), thumb = string(""), description = string("") })
+        }
+        return AddPhotos(text, photos, parent, now, ref problem)
+    }
+    // The same with several photos, whose files are already written: when it answers 0, the caller removes them.
+    public function AddPhotos(this, string_view text, List<model.Photo> photos, long parent, long now, ref string problem) -> long {
         string_view t = text.Trim()
+        List<model.Photo> pictures = List<model.Photo>()
+        bool wordy = false
+        foreach (p in photos) {
+            model.Photo one = p.Copy()
+            one.description = string(p.description.AsStr().Trim())
+            wordy = wordy || model.CharacterCount(one.description.AsStr()) > model.kMaxDescription
+            pictures.Push(one)
+        }
         problem = string("")
         if (!Joined()) {
             problem = string("Join first.")
-        } else if (t.length == 0 && photo.length == 0) {
+        } else if (t.length == 0 && pictures.Length() == 0) {
             problem = string("Write something or add a photo.")
         } else if (model.CharacterCount(t) > model.kMaxPost) {
             problem = string("A post has up to 500 characters.")
+        } else if (pictures.Length() as long > model.kMaxPhotos) {
+            problem = string("A post has up to 4 photos.")
+        } else if (wordy) {
+            problem = string("A photo's description has up to 500 characters.")
         } else if (parent != 0 && PostAt(parent) < 0) {
             problem = string("The post you're answering was removed.")
         }
@@ -167,7 +187,8 @@ public class Store {
         }
         long id = w.nextId
         w.nextId = id + 1
-        model.Post made = NewPost(id, w.me.AsStr(), t, photo, now, parent, 0)
+        model.Post made = NewPost(id, w.me.AsStr(), t, if (pictures.Length() > 0) pictures[0].file.AsStr() else "", now, parent, 0)
+        made.photos = pictures
         w.posts.Push(made)
         if (!Changed()) {
             problem = string(kNotSaved)
@@ -195,8 +216,8 @@ public class Store {
                 continue
             }
             gone.Push(w.posts[i].id)
-            if (w.posts[i].photo.Length() > 0) {
-                photos.Push(string(w.posts[i].photo.AsStr()))
+            foreach (file in model.FilesOf(model.PhotosOf(w.posts[i]))) {
+                photos.Push(string(file.AsStr()))
             }
             w.posts.RemoveAt(i)
         }
