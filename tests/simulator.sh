@@ -41,6 +41,7 @@ if ! grep -q "^TOUR PASSED" build/tour.log; then
     exit 1
 fi
 if [ $# -gt 1 ]; then
+    if ls "$data/Documents/" | grep -E "^(post|face)-"; then echo "photos left after Erase everything"; exit 1; fi
     grep -q "My first post" "$data/Documents/okay.json"
     ios/app.sh simulator "$2"
     xcrun simctl install "$device" build/Okay.app
@@ -49,6 +50,6 @@ if [ $# -gt 1 ]; then
     kill -0 "$pid"
     xcrun simctl ui "$device" appearance dark
     sleep 2
-    xcrun simctl io "$device" screenshot build/shots/11-app-dark.png
+    xcrun simctl io "$device" screenshot build/shots/17-app-dark.png
     echo "the app is running"
 fi

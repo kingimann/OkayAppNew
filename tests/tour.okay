@@ -84,13 +84,60 @@ function Type(string_view into, string_view text) -> string {
     objc.Send(v, "insertText:", objc.Text(text))
     return string("")
 }
-// The visible screen's bar button on the right.
-function PressBar(ios.View bars) -> string {
-    ios.View item = objc.Send(objc.Send(objc.Send(bars, "topViewController"), "navigationItem"), "rightBarButtonItem")
+// The visible screen's bar button, on the right when not said.
+function PressBar(ios.View bars, string_view side = "rightBarButtonItem") -> string {
+    ios.View item = objc.Send(objc.Send(objc.Send(bars, "topViewController"), "navigationItem"), side)
     if (item == 0) {
         return string("no bar button")
     }
     objc.Send(objc.Send(item, "target"), "fire:", item)
+    return string("")
+}
+// What is shown over everything else.
+function Top() -> ios.View {
+    ios.View top = Tabs()
+    while (objc.Send(top, "presentedViewController") != 0) {
+        top = objc.Send(top, "presentedViewController")
+    }
+    return top
+}
+// The choice `title` of the question or menu on the screen: UIKit has no way to press one, so it is closed and what the
+// choice does is run, as UIKit does.
+function Choose(string_view title) -> string {
+    ios.View asked = Top()
+    if (!objc.Is(asked, "isKindOfClass:", objc.Class("UIAlertController"))) {
+        return $"no question with \"{title}\""
+    }
+    ios.View all = objc.Send(asked, "actions")
+    long n = objc.Send(all, "count")
+    for (long i = 0; i < n; i++) {
+        ios.View choice = objc.Send(all, "objectAtIndex:", i)
+        if (objc.String(objc.Send(choice, "title")).AsStr() == title) {
+            ios.View run = objc.Send(objc.Class("NSBlockOperation"), "blockOperationWithBlock:", objc.Send(choice, "valueForKey:", objc.Text("handler")))
+            objc.Send(asked, "dismissViewControllerAnimated:completion:", 0, 0)
+            objc.Send(run, "start")
+            return string("")
+        }
+    }
+    return $"no choice \"{title}\""
+}
+function Gone(string_view label) -> string {
+    return if (ios.Find(ios.Window(), label) == 0) string("") else $"the screen still says \"{label}\""
+}
+// The list row that says `text`, tapped.
+function OpenRow(string_view text) -> string {
+    ios.View row = ios.Find(ios.Window(), text)
+    while (row != 0 && !objc.Is(row, "isKindOfClass:", objc.Class("UITableViewCell"))) {
+        row = objc.Send(row, "superview")
+    }
+    ios.View list = row
+    while (list != 0 && !objc.Is(list, "isKindOfClass:", objc.Class("UITableView"))) {
+        list = objc.Send(list, "superview")
+    }
+    if (list == 0) {
+        return $"no row \"{text}\""
+    }
+    objc.Send(list, "tableView:didSelectRowAtIndexPath:", list, objc.Send(list, "indexPathForCell:", row))
     return string("")
 }
 function Tabs() -> ios.View {
@@ -107,7 +154,11 @@ function Both(string a, string b) -> string {
 const string_view kMine = "My first post, from an app written in OkayScript! #hello"
 const string_view kRye = "Rye sourdough, day three. The starter finally smells like apples instead of regret. #baking"
 const string_view kPictures = "Three pictures for @jonas #shapes"
-const long kSteps = 28
+const string_view kMore = ", all drawn"
+const string_view kEdited = "Three pictures for @jonas #shapes, all drawn"
+const string_view kQuote = "And this one quotes it"
+const string_view kDraft = "Kept for later"
+const long kSteps = 74
 
 // The step after waits until tests/simulator.sh has taken the picture and says so with a file in the app's folder.
 bool waiting = false
@@ -146,16 +197,7 @@ function Do(long now) -> string {
         case 11:
             return Shot("3-home")
         case 12:
-            ios.View list = ios.Find(ios.Window(), kRye)
-            while (list != 0 && !objc.Is(list, "isKindOfClass:", objc.Class("UITableView"))) {
-                list = objc.Send(list, "superview")
-            }
-            if (list == 0) {
-                return string("no list")
-            }
-            // the third row under the header: Rye, after my post and the welcome
-            objc.Send(list, "tableView:didSelectRowAtIndexPath:", list, objc.Send(objc.Class("NSIndexPath"), "indexPathForRow:inSection:", 3, 0))
-            return string("")
+            return OpenRow(kRye)
         case 13:
             string answer = Need("Save me a slice?")
             return Both(answer, Shot("4-thread"))
@@ -197,9 +239,119 @@ function Do(long now) -> string {
             return Press("Close")
         case 27:
             return PressOn(kPictures, "More")
-        default:
+        case 28:
             string menu = Both(Need("Quote"), Both(Need("Edit"), Need("Delete")))   // it is my post
             return Both(menu, Shot("10-menu"))
+        case 29:
+            return Choose("Edit")
+        case 30:
+            return Type("Post text", kMore)
+        case 31:
+            return PressBar(Top())
+        case 32:
+            string edited = Need(kEdited)
+            return Both(edited, PressOn(kMine, "More"))
+        case 33:
+            return Choose("Quote")
+        case 34:
+            return Type("Post text", kQuote)
+        case 35:
+            return Shot("11-quote")
+        case 36:
+            return PressBar(Top())
+        case 37:
+            return PressOn(kQuote, "Repost")
+        case 38:
+            string reposted = Need("Undo repost")
+            return Both(reposted, PressOn(kEdited, "More"))
+        case 39:
+            return Choose("Delete")
+        case 40:
+            return Shot("12-delete")
+        case 41:
+            return Choose("Delete")
+        case 42:
+            string deleted = Gone(kEdited)
+            return Both(deleted, PressBar(objc.Send(Tabs(), "selectedViewController")))
+        case 43:
+            return Type("Post text", kDraft)
+        case 44:
+            return PressBar(Top(), "leftBarButtonItem")
+        case 45:
+            return Choose("Save draft")
+        case 46:
+            string closed = Gone(kDraft)
+            return Both(closed, PressBar(objc.Send(Tabs(), "selectedViewController")))
+        case 47:
+            string draft = Need(kDraft)
+            return Both(draft, Shot("13-draft"))
+        case 48:
+            return PressBar(Top())
+        case 49:
+            string posted = Need(kDraft)
+            ShowTab(1)
+            return posted
+        case 50:
+            return OpenRow("@mara_bakes")
+        case 51:
+            return PressBar(objc.Send(Tabs(), "selectedViewController"))
+        case 52:
+            return Choose("Mute @mara_bakes")
+        case 53:
+            string muted = Need("Muted: their posts stay out of Home.")
+            return Both(muted, PressBar(objc.Send(Tabs(), "selectedViewController")))
+        case 54:
+            return Choose("Block @mara_bakes")
+        case 55:
+            return Choose("Block")
+        case 56:
+            string blocked = Need("You blocked @mara_bakes")
+            return Both(blocked, Shot("14-blocked"))
+        case 57:
+            ShowTab(3)
+            return string("")
+        case 58:
+            return PressBar(objc.Send(Tabs(), "selectedViewController"))
+        case 59:
+            return Press("Muted and blocked people")
+        case 60:
+            string listed = Need("Unblock")
+            return Both(listed, Shot("15-muted-and-blocked"))
+        case 61:
+            return Press("Unblock")
+        case 62:
+            string unblocked = Gone("Unblock")
+            objc.Send(objc.Send(Tabs(), "selectedViewController"), "popViewControllerAnimated:", 0)
+            return unblocked
+        case 63:
+            return Press("Export my posts")
+        case 64:
+            string shared = if (objc.Is(Top(), "isKindOfClass:", objc.Class("UIActivityViewController"))) string("") else string("nothing to share")
+            return Both(shared, Shot("16-share"))
+        case 65:
+            objc.Send(Top(), "dismissViewControllerAnimated:completion:", 0, 0)
+            return string("")
+        case 66:
+            return Press("Erase everything")
+        case 67:
+            return Choose("Continue")
+        case 68:
+            return Choose("Erase everything")
+        case 69:
+            // as on a new phone; joined again, with one post for tests/simulator.sh to look for
+            string again = Type("Your name", "Sam Rivers")
+            return Both(again, Type("Username", "sam"))
+        case 70:
+            return Press("Get started")
+        case 71:
+            string erased = Gone(kQuote)
+            return Both(erased, PressBar(objc.Send(Tabs(), "selectedViewController")))
+        case 72:
+            return Type("Post text", kMine)
+        case 73:
+            return PressBar(Top())
+        default:
+            return Need(kMine)
     }
 }
 
