@@ -1,0 +1,166 @@
+module post_ui
+import marks
+import model
+import store
+import okay.ios
+import okay.ios.objc
+
+// The parts of a post's row that need more than a label, the menu behind its "More" button, and the sheet that edits it.
+
+// A post's text with its #tags and @mentions in the app's accent colour.
+public function PostText(string_view text, long lines = 0) -> ios.View {
+    ios.View label = ios.Label(text, ios.Style.Body, 0, lines)
+    List<marks.Mark> found = marks.In(text)
+    if (found.Length() == 0) {
+        return label
+    }
+    ios.View words = objc.Text(text)
+    ios.View rich = objc.Auto(objc.Send(objc.Send(objc.Class("NSMutableAttributedString"), "alloc"), "initWithString:", words))
+    // an NSRange is two whole numbers; the names are the values of NSFontAttributeName and NSForegroundColorAttributeName
+    long all = objc.Send(words, "length")
+    objc.Send(rich, "addAttribute:value:range:", objc.Text("NSFont"), objc.Send(label, "font"), 0, all)
+    objc.Send(rich, "addAttribute:value:range:", objc.Text("NSColor"), ios.Color("label"), 0, all)
+    ios.View accent = objc.Send(ios.Window(), "tintColor")
+    foreach (m in found) {
+        if (m.start + m.length <= all) {
+            objc.Send(rich, "addAttribute:value:range:", objc.Text("NSColor"), accent, m.start, m.length)
+        }
+    }
+    objc.Send(label, "setAttributedText:", rich)
+    return label
+}
+
+// A button for each tag, and for each mention of someone there is, side by side (they scroll when there are many); 0 when
+// there are none.
+public function MarkButtons(store.Store s, string_view text, own (string) => void tag, own (string) => void person) -> ios.View {
+    Openers open = Openers(tag, person)
+    ios.View row = ios.Row(16.0)
+    ios.Size(row, 0.0, 44.0)
+    long n = 0
+    foreach (m in marks.Distinct(text)) {
+        string word = string(m.word.AsStr())
+        if (m.tag) {
+            ios.Add(row, ios.Button($"#{word}".AsStr(), own (ios.View _b) => { open.tag(string(word.AsStr())) }))
+        } else if (s.Knows(word.AsStr())) {
+            ios.Add(row, ios.Button($"@{word}".AsStr(), own (ios.View _b) => { open.person(string(word.AsStr())) }))
+        } else {
+            continue
+        }
+        n++
+    }
+    if (n == 0) {
+        return 0
+    }
+    ios.View scroll = objc.New("UIScrollView")
+    objc.Send(scroll, "setShowsHorizontalScrollIndicator:", 0)
+    objc.Send(scroll, "setContentInsetAdjustmentBehavior:", 2)   // never moved for the bars
+    ios.Size(scroll, 0.0, 44.0)
+    ios.Fill(scroll, row, 0.0, true)   // held to a scroll view's own edges, the row is what it scrolls
+    return scroll
+}
+class Openers {
+    public (string) => void tag
+    public (string) => void person
+    public constructor(own (string) => void openTag, own (string) => void openPerson) {
+        tag = openTag
+        person = openPerson
+    }
+}
+
+// The quoted post `id` in a bordered box, or a box that says it is gone.
+public function QuoteBox(store.Store s, long id, long lines) -> ios.View {
+    ios.View box = ios.Column(4.0)
+    ios.Inset(box, 10.0, 12.0, 10.0, 12.0)
+    ios.Round(box, 12.0)
+    ios.View layer = objc.Send(box, "layer")
+    objc.SendF(layer, "setBorderWidth:", 1.0)
+    objc.Send(layer, "setBorderColor:", objc.Send(ios.Color("separator"), "CGColor"))
+    ios.View grey = ios.Color("secondaryLabel")
+    match (s.PostOf(id)) {
+        Has(p) => {
+            model.Person who = s.PersonOf(p.author.AsStr())
+            ios.View line = ios.Row(6.0)
+            ios.View name = ios.Label(who.name.AsStr(), ios.Style.Detail, 0, 1)
+            ios.Hug(name)
+            ios.Add(line, name)
+            ios.Add(line, ios.Label($"@{p.author}".AsStr(), ios.Style.Detail, grey, 1))
+            ios.Add(box, line)
+            if (p.text.Length() > 0) {
+                ios.Add(box, PostText(p.text.AsStr(), lines))
+            }
+            if (p.photo.Length() > 0) {
+                ios.Add(box, ios.Label("Has a photo", ios.Style.Small, grey))
+            }
+            // for VoiceOver the box is one button
+            objc.Send(box, "setIsAccessibilityElement:", 1)
+            objc.Send(box, "setAccessibilityTraits:", 1)
+            ios.SetLabel(box, $"Quoted post by {who.name}: {p.text}".AsStr())
+        }
+        None => ios.Add(box, ios.Label("This post was removed.", ios.Style.Detail, grey))
+    }
+    return box
+}
+
+// ---- a menu that comes up from the bottom of the screen
+
+public function Menu() -> ios.View {
+    return objc.Send(objc.Class("UIAlertController"), "alertControllerWithTitle:message:preferredStyle:", 0, 0, 0)
+}
+public function Choice(ios.View menu, string_view title, bool danger, own () => void then) {
+    objc.Send(menu, "addAction:", objc.Send(objc.Class("UIAlertAction"), "actionWithTitle:style:handler:", objc.Text(title),
+                                            if (danger) 2 else 0, objc.Block(own (long _action) => { then() })))
+}
+// `button` is what was tapped: where a wide screen shows the menu.
+public function ShowMenu(ios.View screen, ios.View menu, ios.View button) {
+    objc.Send(menu, "addAction:", objc.Send(objc.Class("UIAlertAction"), "actionWithTitle:style:handler:", objc.Text("Cancel"), 1, 0))
+    objc.Send(objc.Send(menu, "popoverPresentationController"), "setSourceView:", button)
+    ios.Present(screen, menu)
+}
+
+// ---- the sheet that changes the text of my post
+
+public function EditPost(store.Store s, ios.View from, long id) {
+    string before = string("")
+    match (s.PostOf(id)) {
+        Has(p) => before = string(p.text.AsStr())
+        None => {}
+    }
+    ios.View sheet = ios.Screen("Edit post", own (ios.View screen) => {
+        ios.View column = ios.Column(8.0)
+        ios.View left = ios.Label($"{model.kMaxPost - model.CharacterCount(before.AsStr())}".AsStr(), ios.Style.Detail, ios.Color("secondaryLabel"))
+        ios.View editor = ios.Editor(before.AsStr(), own (ios.View e) => {
+            long room = model.kMaxPost - model.CharacterCount(ios.TextOf(e).AsStr())
+            ios.SetText(left, $"{room}".AsStr())
+            ios.SetTextColor(left, ios.Color(if (room < 0) "systemRed" else "secondaryLabel"))
+        })
+        ios.SetLabel(editor, "Post text")
+        ios.Add(column, editor)
+        ios.View tools = ios.Row(12.0)
+        ios.Add(tools, ios.Spacer())
+        ios.Add(tools, left)
+        ios.Add(column, tools)
+        ios.FillAboveKeyboard(ios.Body(screen), column, 16.0)
+        string old = string(before.AsStr())
+        ios.BarText(screen, "Cancel", true, false, own (ios.View _b) => {
+            if (ios.TextOf(editor).AsStr() == old.AsStr()) {
+                ios.Dismiss(screen, own () => {})
+                return
+            }
+            ios.Ask(screen, "Discard your changes?", "The post stays as it was.", "Discard", true, own () => {
+                ios.Dismiss(screen, own () => {})
+            })
+        })
+        ios.BarText(screen, "Save", false, true, own (ios.View _b) => {
+            string problem = s.EditPost(id, ios.TextOf(editor).AsStr())
+            if (problem.Length() > 0) {
+                ios.Ask(screen, "Not saved", problem.AsStr(), "", false, own () => {})
+                return
+            }
+            ios.Dismiss(screen, own () => { ios.Refresh(from) })
+        })
+        ios.Focus(editor)
+    })
+    ios.View bars = ios.Navigation(sheet)
+    ios.KeepOpen(bars)
+    ios.Present(from, bars)
+}

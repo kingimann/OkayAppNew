@@ -1,0 +1,84 @@
+module marks
+import okay.unicode.chars
+
+// The #tags and @mentions in a post's text.
+
+public struct Mark : Copying {
+    public bool tag            // a #tag; else an @mention
+    public string word         // without the sign, as it was written
+    public long start          // where the sign is and how long the whole is, in UTF-16 units: what Apple's text counts in
+    public long length
+}
+
+// Every mark in `text`, in order. A tag ends at a character that is not a letter, digit or _, and a mention at one no
+// username has. A sign in the middle of a word ("me@mail.com") starts nothing.
+public function In(string_view text) -> List<Mark> {
+    List<Mark> out = List<Mark>()
+    bool within = false        // reading a mark's word
+    bool tag = false
+    bool inWord = false        // the character before is a letter, digit or _
+    unsigned long from = 0     // the word's first byte
+    long start = 0
+    long at = 0
+    foreach (i, c in text) {
+        if (within && !(if (tag) IsWord(c) else IsHandle(c))) {
+            Take(ref out, tag, text[from..i], start, at)
+            within = false
+            inWord = IsWord(c)
+        }
+        if (!within) {
+            bool sign = c == '#' || c == '@'
+            if (sign && (!inWord || (out.Length() > 0 && out[out.Length() - 1].start + out[out.Length() - 1].length == at))) {
+                within = true
+                tag = c == '#'
+                from = i + 1
+                start = at
+            }
+            inWord = IsWord(c)
+        }
+        at += if ((c as unsigned int) > 0xFFFF) 2 else 1
+    }
+    if (within) {
+        Take(ref out, tag, text[from..text.length], start, at)
+    }
+    return out
+}
+function Take(ref List<Mark> out, bool tag, string_view word, long start, long end) {
+    if (word.length > 0) {
+        out.Push(Mark { tag = tag, word = string(word), start = start, length = end - start })
+    }
+}
+function IsWord(char c) -> bool {
+    return c == '_' || chars.IsLetter(c) || chars.IsDigit(c)
+}
+function IsHandle(char c) -> bool {
+    return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// Whether `text` has exactly the tag `word` (capitals do not matter).
+public function HasTag(string_view text, string_view word) -> bool {
+    foreach (m in In(text)) {
+        if (m.tag && chars.EqualsIgnoringCase(m.word.AsStr(), word)) {
+            return true
+        }
+    }
+    return false
+}
+// The marks of `text` without the second and later ones that say the same; mentions in small letters, as usernames are.
+public function Distinct(string_view text) -> List<Mark> {
+    List<Mark> out = List<Mark>()
+    foreach (m in In(text)) {
+        bool new = true
+        foreach (o in out) {
+            new = new && !(o.tag == m.tag && chars.EqualsIgnoringCase(o.word.AsStr(), m.word.AsStr()))
+        }
+        if (new) {
+            Mark one = m.Copy()
+            if (!one.tag) {
+                one.word = one.word.AsStr().ToLower()
+            }
+            out.Push(one)
+        }
+    }
+    return out
+}

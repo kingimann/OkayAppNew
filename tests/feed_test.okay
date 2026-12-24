@@ -1,0 +1,203 @@
+module feed_test
+import okay.test
+import marks
+import model
+import store
+
+// Reposts, quotes, edits, tags and mentions.
+
+class Disk {
+    public string text = string("")
+    public bool full = false
+}
+function NewStore(Disk disk) -> store.Store {
+    return store.Store(disk.text.AsStr(), 1000000, own (string t) => {
+        if (!disk.full) {
+            disk.text = string(t.AsStr())
+        }
+        return !disk.full
+    })
+}
+function Joined(Disk disk) -> store.Store {
+    store.Store s = NewStore(disk)
+    test.Equal(s.Join("Ann", "ann").AsStr(), "")
+    return s
+}
+function Add(store.Store s, string_view text, long parent = 0, long quote = 0, string_view photo = "") -> long {
+    string problem = string("")
+    long id = s.Add(text, photo, parent, 1000001, ref problem, quote)
+    test.Equal(problem.AsStr(), "")
+    return id
+}
+function Ids(List<long> ids) -> string {
+    string out = string("")
+    foreach (id in ids) {
+        out = if (out.Length() == 0) $"{id}" else $"{out} {id}"
+    }
+    return out
+}
+function Post(store.Store s, long id) -> model.Post {
+    match (s.PostOf(id)) {
+        Has(p) => return p.Copy()
+        None => panic("no such post")
+    }
+}
+
+@test
+function ARepostComesFirstOnceAndCanBeUndone() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    test.Equal(Ids(s.Home()).AsStr(), "5 3 2")
+    test.True(s.SetReposted(2, true))   // of someone I follow: moved up, not twice
+    test.Equal(Ids(s.Home()).AsStr(), "2 5 3")
+    test.True(s.SetReposted(1, true))   // of someone I don't
+    test.True(s.SetReposted(4, true))   // an answer
+    test.Equal(Ids(s.Home()).AsStr(), "4 1 2 5 3")
+    test.True(s.SetReposted(2, true))   // again: stays where it is
+    test.Equal(Ids(s.Home()).AsStr(), "4 1 2 5 3")
+    long mine = Add(s, "mine")
+    test.Equal(Ids(s.Home()).AsStr(), $"{mine} 4 1 2 5 3".AsStr())
+    test.Equal(Ids(s.OnProfile("ann")).AsStr(), $"{mine} 4 1 2".AsStr())
+    test.Equal(Ids(s.By("ann")).AsStr(), $"{mine}".AsStr())
+    test.Equal(Ids(s.OnProfile("jonas")).AsStr(), "4 2")   // someone else's has only theirs
+    store.Store again = NewStore(disk)
+    test.Equal(Ids(again.Home()).AsStr(), $"{mine} 4 1 2 5 3".AsStr())
+    test.True(again.SetReposted(1, false))
+    test.True(again.SetReposted(2, false))
+    test.True(again.SetReposted(4, false))
+    test.Equal(Ids(again.Home()).AsStr(), $"{mine} 5 3 2".AsStr())
+    test.Equal(Ids(NewStore(disk).OnProfile("ann")).AsStr(), $"{mine}".AsStr())
+}
+
+@test
+function MyOwnPostRepostedIsListedOnce() {
+    store.Store s = Joined(Disk())
+    long a = Add(s, "a")
+    long b = Add(s, "b")
+    test.True(s.SetReposted(a, true))
+    test.Equal(Ids(s.OnProfile("ann")).AsStr(), $"{a} {b}".AsStr())
+    test.Equal(Ids(s.Home()).AsStr(), $"{a} {b} 5 3 2".AsStr())
+    List<string> photos = List<string>()
+    test.True(s.Remove(a, ref photos))   // its repost goes with it
+    test.Equal(Ids(s.OnProfile("ann")).AsStr(), $"{b}".AsStr())
+    test.True(s.SetReposted(999, true))
+}
+
+@test
+function RepostingNeedsMe() {
+    store.Store s = NewStore(Disk())
+    test.True(s.SetReposted(1, true))
+    test.Equal(Post(s, 1).reposted, 0)
+}
+
+@test
+function AQuoteOutlivesWhatItQuotes() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    long first = Add(s, "first")
+    long quote = Add(s, "look", 0, first)
+    test.Equal(Post(NewStore(disk), quote).quote, first)
+    test.Equal(Post(s, first).quote, 0)
+    test.Equal(s.ReplyCount(first), 0)   // not an answer
+    List<string> photos = List<string>()
+    test.True(s.Remove(first, ref photos))
+    test.Equal(Post(s, quote).quote, first)
+    test.True(s.PostOf(Post(s, quote).quote) is None)
+    string problem = string("")
+    test.Equal(s.Add("late", "", 0, 1, ref problem, first), 0)
+    test.Equal(problem.AsStr(), "The post you're quoting was removed.")
+    test.Equal(s.Add("  ", "", 0, 1, ref problem, quote), 0)
+    test.Equal(problem.AsStr(), "Write something or add a photo.")
+}
+
+@test
+function OnlyMyPostsAreEdited() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    long id = Add(s, "teh post")
+    long picture = Add(s, "words", 0, 0, "p.jpg")
+    test.Equal(s.EditPost(1, "mine now").AsStr(), "You can only edit your own posts.")
+    test.Equal(s.EditPost(999, "x").AsStr(), "This post was removed.")
+    test.Equal(s.EditPost(id, "  ").AsStr(), "A post needs some words or a photo.")
+    test.Equal(s.EditPost(id, "x".Repeat(501).AsStr()).AsStr(), "A post has up to 500 characters.")
+    test.Equal(s.EditPost(id, " teh post ").AsStr(), "")   // the same words
+    test.True(!Post(s, id).edited)
+    test.Equal(s.EditPost(id, " the post ").AsStr(), "")
+    test.Equal(s.EditPost(picture, "").AsStr(), "")
+    store.Store again = NewStore(disk)
+    test.Equal(Post(again, id).text.AsStr(), "the post")
+    test.True(Post(again, id).edited)
+    test.Equal(Post(again, id).at, 1000001)
+    test.Equal(Post(again, picture).text.AsStr(), "")
+    test.True(!Post(again, 1).edited)
+}
+
+@test
+function WhatCannotBeKeptIsUndone() {
+    Disk disk = Disk()
+    store.Store s = Joined(disk)
+    long id = Add(s, "mine")
+    test.True(s.SetReposted(3, true))
+    string home = Ids(s.Home())
+    disk.full = true
+    test.True(!s.SetReposted(1, true))
+    test.True(!s.SetReposted(3, false))
+    test.Equal(s.EditPost(id, "other").AsStr(), store.kNotSaved)
+    string problem = string("")
+    test.Equal(s.Add("quote", "", 0, 2, ref problem, 1), 0)
+    test.Equal(problem.AsStr(), store.kNotSaved)
+    test.Equal(Ids(s.Home()).AsStr(), home.AsStr())
+    test.Equal(Post(s, id).text.AsStr(), "mine")
+    test.True(!Post(s, id).edited)
+    disk.full = false
+    test.True(s.SetReposted(1, true))
+    test.Equal(Ids(s.Home()).AsStr(), $"1 {home}".AsStr())
+}
+
+// What the version before reposts, quotes and edits wrote.
+@test
+function OlderDataIsRead() {
+    Disk disk = Disk()
+    disk.text = string("{\"me\":\"ann\",\"nextId\":101,\"people\":[{\"handle\":\"ann\",\"name\":\"Ann\",\"bio\":\"\",\"avatar\":\"\",\"color\":5987286,\"followed\":false}],\"posts\":[{\"id\":100,\"author\":\"ann\",\"text\":\"old #one\",\"photo\":\"\",\"at\":5,\"parent\":0,\"likes\":0,\"liked\":true,\"saved\":false}]}")
+    store.Store s = NewStore(disk)
+    test.True(!s.WasDamaged() && s.IsMe("ann"))
+    model.Post p = Post(s, 100)
+    test.True(p.liked && !p.edited && p.reposted == 0 && p.quote == 0)
+    test.Equal(Ids(s.Home()).AsStr(), "100")
+    test.Equal(Ids(s.Tagged("one")).AsStr(), "100")
+    test.True(s.SetReposted(100, true))
+    test.Equal(Ids(NewStore(disk).Home()).AsStr(), "100")
+}
+
+function Shown(List<marks.Mark> all) -> string {
+    string out = string("")
+    foreach (m in all) {
+        out = $"{out}{if (m.tag) "#" else "@"}{m.word}:{m.start}+{m.length} "
+    }
+    return out
+}
+
+@test
+function MarksAreFound() {
+    test.Equal(Shown(marks.In("Hi @jonas, #rye_bread2! #")).AsStr(), "@jonas:3+6 #rye_bread2:11+11 ")
+    test.Equal(Shown(marks.In("me@mail.com a#b # @ ##x @@")).AsStr(), "#x:21+2 ")
+    test.Equal(Shown(marks.In("#a#b,@ann@bob")).AsStr(), "#a:0+2 #b:2+2 @ann:5+4 @bob:9+4 ")
+    test.Equal(Shown(marks.In("🌊 #Åre-x @jonasさん")).AsStr(), "#Åre:3+4 @jonas:10+6 ")   // the wave is two units
+    test.Equal(Shown(marks.In("")).AsStr(), "")
+    test.Equal(Shown(marks.Distinct("#Rye @Jonas #rye @jonas #jonas")).AsStr(), "#Rye:0+4 @jonas:5+6 #jonas:24+6 ")
+}
+
+@test
+function ATagIsTheWholeWord() {
+    store.Store s = Joined(Disk())
+    long bake = Add(s, "#bake")
+    long upper = Add(s, "so #BAKING.")
+    long _plain = Add(s, "baking and @baking")
+    test.Equal(Ids(s.Tagged("baking")).AsStr(), $"{upper} 3".AsStr())
+    test.Equal(Ids(s.Tagged("bake")).AsStr(), $"{bake}".AsStr())
+    test.Equal(s.Tagged("bak").Length(), 0)
+    test.Equal(s.Tagged("").Length(), 0)
+    test.Equal(s.EditPost(upper, "no tag").AsStr(), "")
+    test.Equal(Ids(s.Tagged("baking")).AsStr(), "3")
+    test.True(s.Knows("jonas") && !s.Knows("nobody"))
+}

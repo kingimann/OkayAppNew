@@ -1,5 +1,6 @@
 module screens
 import model
+import post_ui
 import store
 import okay.ios
 import okay.ios.objc
@@ -137,7 +138,8 @@ function PostScreen(store.Store s, string_view title, string_view empty, own () 
                 }
                 return top
             }
-            return PostRow(s, screen, shown.posts[(row - 1) as unsigned long])
+            long id = shown.posts[(row - 1) as unsigned long]
+            return PostRow(s, screen, id, id == about)
         }, own (long row) => {
             if (row > 0 && shown.posts[(row - 1) as unsigned long] != about) {
                 Open(s, screen, shown.posts[(row - 1) as unsigned long])
@@ -162,6 +164,12 @@ function Open(store.Store s, ios.View from, long id) {
         }
     })
     ios.Push(from, thread)
+}
+
+// The posts with one tag.
+function OpenTag(store.Store s, ios.View from, string_view tag) {
+    string word = string(tag)
+    ios.Push(from, PostScreen(s, $"#{tag}".AsStr(), "No posts with this tag.", own () => s.Tagged(word.AsStr()), own (ios.View _s) => 0, 0))
 }
 
 function SearchScreen(store.Store s) -> ios.View {
@@ -211,7 +219,7 @@ function SearchScreen(store.Store s) -> ios.View {
 function ProfileScreen(store.Store s, string_view of) -> ios.View {
     string handle = string(of)
     string forPosts = string(of)
-    ios.View made = PostScreen(s, "Profile", "No posts yet.", own () => s.By(forPosts.AsStr()), own (ios.View screen) => {
+    ios.View made = PostScreen(s, "Profile", "No posts yet.", own () => s.OnProfile(forPosts.AsStr()), own (ios.View screen) => {
         model.Person p = s.PersonOf(handle.AsStr())
         ios.View column = ios.Column(10.0)
         ios.Inset(column, 16.0, 16.0, 16.0, 16.0)
@@ -281,7 +289,8 @@ function PersonRow(store.Store s, ios.View screen, string_view of) -> ios.View {
     return row
 }
 
-function PostRow(store.Store s, ios.View screen, long id) -> ios.View {
+// `opened`: the post its screen is about, which has buttons for its tags and mentions.
+function PostRow(store.Store s, ios.View screen, long id, bool opened = false) -> ios.View {
     model.Post p = NoPost()
     match (s.PostOf(id)) {
         Has(found) => p = found.Copy()
@@ -297,10 +306,13 @@ function PostRow(store.Store s, ios.View screen, long id) -> ios.View {
     ios.Add(row, face)
 
     ios.View column = ios.Column(6.0)
+    if (p.reposted != 0) {
+        ios.Add(column, ios.Label("You reposted", ios.Style.Small, grey))
+    }
     ios.View line = ios.Row(6.0)
     ios.View name = ios.Label(who.name.AsStr(), ios.Style.Heading, 0, 1)
     ios.Add(line, name)
-    ios.Add(line, ios.Label($"@{who.handle} · {model.Ago(p.at, ios.UnixTime())}".AsStr(), ios.Style.Detail, grey, 1))
+    ios.Add(line, ios.Label($"@{who.handle} · {model.Ago(p.at, ios.UnixTime())}{if (p.edited) " · edited" else ""}".AsStr(), ios.Style.Detail, grey, 1))
     ios.Hug(name)
     ios.Add(column, line)
     match (s.PostOf(p.parent)) {
@@ -308,7 +320,13 @@ function PostRow(store.Store s, ios.View screen, long id) -> ios.View {
         None => {}
     }
     if (p.text.Length() > 0) {
-        ios.Add(column, ios.Label(p.text.AsStr()))
+        ios.Add(column, post_ui.PostText(p.text.AsStr()))
+        ios.View links = if (opened) post_ui.MarkButtons(s, p.text.AsStr(), own (string tag) => { OpenTag(s, screen, tag.AsStr()) }, own (string person) => {
+            ios.Push(screen, ProfileScreen(s, person.AsStr()))
+        }) else 0
+        if (links != 0) {
+            ios.Add(column, links)
+        }
     }
     if (p.photo.Length() > 0) {
         ios.View image = ios.ImageFile(ios.PathOf(p.photo.AsStr()).AsStr())
@@ -319,9 +337,22 @@ function PostRow(store.Store s, ios.View screen, long id) -> ios.View {
             ios.Add(column, picture)
         }
     }
+    if (p.quote != 0) {
+        long quoted = p.quote
+        ios.View box = post_ui.QuoteBox(s, quoted, 6)
+        if (!(s.PostOf(quoted) is None)) {
+            ios.OnTap(box, own (ios.View _v) => { Open(s, screen, quoted) })
+        }
+        ios.Add(column, box)
+    }
 
-    ios.View actions = ios.Row(20.0)
+    ios.View actions = ios.Row(16.0)
     ios.Add(actions, ios.SymbolButton("bubble.left", Count(s.ReplyCount(id)).AsStr(), "Reply", grey, own (ios.View _b) => { Compose(s, screen, id) }))
+    bool reposted = p.reposted != 0
+    ios.Add(actions, ios.SymbolButton("arrow.2.squarepath", "", if (reposted) "Undo repost" else "Repost",
+                                      if (reposted) ios.Color("systemGreen") else grey, own (ios.View _b) => {
+        Saved(screen, s.SetReposted(id, !reposted))
+    }))
     bool liked = p.liked
     bool kept = p.saved
     long likes = p.likes + (if (p.liked) 1 else 0)
@@ -333,8 +364,21 @@ function PostRow(store.Store s, ios.View screen, long id) -> ios.View {
                                       if (p.saved) ios.Color("tint") else grey, own (ios.View _b) => {
         Saved(screen, s.SetSaved(id, !kept))
     }))
-    if (s.IsMe(p.author.AsStr())) {
-        ios.Add(actions, ios.SymbolButton("trash", "", "Delete", grey, own (ios.View _b) => {
+    ios.Add(actions, ios.SymbolButton("ellipsis", "", "More", grey, own (ios.View b) => { More(s, screen, b, id) }))
+    ios.Add(actions, ios.Spacer())
+    ios.Add(column, actions)
+    ios.Add(row, column)
+    return row
+}
+
+// The menu of a post: for mine also what changes it.
+function More(store.Store s, ios.View screen, ios.View button, long id) {
+    bool mine = if (s.PostOf(id) is Has(p)) s.IsMe(p.author.AsStr()) else false
+    ios.View menu = post_ui.Menu()
+    post_ui.Choice(menu, "Quote", false, own () => { Compose(s, screen, 0, id) })
+    if (mine) {
+        post_ui.Choice(menu, "Edit", false, own () => { post_ui.EditPost(s, screen, id) })
+        post_ui.Choice(menu, "Delete", true, own () => {
             ios.Ask(screen, "Delete this post?", "Its replies go too. This can't be undone.", "Delete", true, own () => {
                 List<string> photos = List<string>()
                 bool removed = s.Remove(id, ref photos)
@@ -343,12 +387,9 @@ function PostRow(store.Store s, ios.View screen, long id) -> ios.View {
                 }
                 Saved(screen, removed)
             })
-        }))
+        })
     }
-    ios.Add(actions, ios.Spacer())
-    ios.Add(column, actions)
-    ios.Add(row, column)
-    return row
+    post_ui.ShowMenu(screen, menu, button)
 }
 
 function Count(long n) -> string {
@@ -372,10 +413,10 @@ function KeepPhoto(ios.View image, string_view kind) -> string {
     return if (ios.SaveJpeg(image, ios.PathOf(name.AsStr()).AsStr())) name else string("")
 }
 
-// The sheet for a new post, or an answer to `parent`.
-function Compose(store.Store s, ios.View from, long parent) {
+// The sheet for a new post, or an answer to `parent`, or a post that quotes `quote`.
+function Compose(store.Store s, ios.View from, long parent, long quote = 0) {
     Picked picked = Picked()
-    ios.View sheet = ios.Screen(if (parent == 0) "New post" else "Reply", own (ios.View screen) => {
+    ios.View sheet = ios.Screen(if (quote != 0) "Quote" else if (parent == 0) "New post" else "Reply", own (ios.View screen) => {
         ios.View column = ios.Column(8.0)
         if (parent != 0) {
             match (s.PostOf(parent)) {
@@ -391,6 +432,9 @@ function Compose(store.Store s, ios.View from, long parent) {
         })
         ios.SetLabel(editor, "Post text")
         ios.Add(column, editor)
+        if (quote != 0) {
+            ios.Add(column, post_ui.QuoteBox(s, quote, 2))
+        }
         ios.View picture = ios.Picture(0)
         ios.Size(picture, 0.0, 140.0)
         ios.Round(picture, 14.0)
@@ -436,7 +480,7 @@ function Compose(store.Store s, ios.View from, long parent) {
                 return
             }
             string problem = string("")
-            if (s.Add(words.AsStr(), photo.AsStr(), parent, ios.UnixTime(), ref problem) == 0) {
+            if (s.Add(words.AsStr(), photo.AsStr(), parent, ios.UnixTime(), ref problem, quote) == 0) {
                 if (photo.Length() > 0) {
                     ios.RemoveFile(ios.PathOf(photo.AsStr()).AsStr())
                 }

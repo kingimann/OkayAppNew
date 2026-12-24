@@ -1,4 +1,5 @@
 module store
+import marks
 import model
 import okay.json
 import okay.unicode.chars
@@ -149,8 +150,8 @@ public class Store {
         }
         return w.posts[i as unsigned long].Copy()
     }
-    // A new post of mine (an answer to `parent` when that is not 0); its id, or 0 and the reason in `problem`.
-    public function Add(this, string_view text, string_view photo, long parent, long now, ref string problem) -> long {
+    // A new post of mine (an answer to `parent`, or one that quotes `quote`, when that is not 0); its id, or 0 and the reason in `problem`.
+    public function Add(this, string_view text, string_view photo, long parent, long now, ref string problem, long quote = 0) -> long {
         string_view t = text.Trim()
         problem = string("")
         if (!Joined()) {
@@ -161,6 +162,8 @@ public class Store {
             problem = string("A post has up to 500 characters.")
         } else if (parent != 0 && PostAt(parent) < 0) {
             problem = string("The post you're answering was removed.")
+        } else if (quote != 0 && PostAt(quote) < 0) {
+            problem = string("The post you're quoting was removed.")
         }
         if (problem.Length() > 0) {
             return 0
@@ -168,6 +171,7 @@ public class Store {
         long id = w.nextId
         w.nextId = id + 1
         model.Post made = NewPost(id, w.me.AsStr(), t, photo, now, parent, 0)
+        made.quote = quote
         w.posts.Push(made)
         if (!Changed()) {
             problem = string(kNotSaved)
@@ -234,16 +238,16 @@ public class Store {
 
     // ---- lists of posts, as ids
 
-    // My posts and those of the people I follow, newest first, without answers.
+    // My posts and those of the people I follow, without answers, and what I reposted, newest first.
     public function Home(this) -> List<long> {
         List<long> out = List<long>()
         for (unsigned long k = w.posts.Length(); k > 0; k--) {
             model.Post p = w.posts[k - 1].Copy()
-            if (p.parent == 0 && (IsMe(p.author.AsStr()) || PersonOf(p.author.AsStr()).followed)) {
+            if (p.reposted != 0 || (p.parent == 0 && (IsMe(p.author.AsStr()) || PersonOf(p.author.AsStr()).followed))) {
                 out.Push(p.id)
             }
         }
-        return out
+        return ByPlace(out)
     }
     // Everything of one person's, their answers too.
     public function By(this, string_view handle) -> List<long> {
@@ -316,8 +320,97 @@ public class Store {
         }
         return out
     }
+
+    // ---- reposts, edits and tags
+
+    // A post of anyone's shown again among mine, once, at the place it got now; false when that could not be kept.
+    public function SetReposted(this, long id, bool on) -> bool {
+        long i = PostAt(id)
+        if (i < 0 || !Joined() || (w.posts[i as unsigned long].reposted != 0) == on) {
+            return true
+        }
+        long place = 0
+        if (on) {
+            place = w.nextId
+            w.nextId = place + 1
+        }
+        w.posts.At(i as unsigned long).reposted = place
+        return Changed()
+    }
+    // My post with other words, marked as edited. The reason when that cannot be, else "".
+    public function EditPost(this, long id, string_view text) -> string {
+        long i = PostAt(id)
+        if (i < 0) {
+            return string("This post was removed.")
+        }
+        ref model.Post p = w.posts.At(i as unsigned long)
+        string_view t = text.Trim()
+        if (!IsMe(p.author.AsStr())) {
+            return string("You can only edit your own posts.")
+        }
+        if (t.length == 0 && p.photo.Length() == 0) {
+            return string("A post needs some words or a photo.")
+        }
+        if (model.CharacterCount(t) > model.kMaxPost) {
+            return string("A post has up to 500 characters.")
+        }
+        if (p.text.AsStr() == t) {
+            return string("")
+        }
+        p.text = string(t)
+        p.edited = true
+        return if (Changed()) string("") else string(kNotSaved)
+    }
+    // Everything of one person's as By gives it; for me also what I reposted.
+    public function OnProfile(this, string_view handle) -> List<long> {
+        if (!IsMe(handle)) {
+            return By(handle)
+        }
+        List<long> out = List<long>()
+        for (unsigned long k = w.posts.Length(); k > 0; k--) {
+            if (w.posts[k - 1].reposted != 0 || IsMe(w.posts[k - 1].author.AsStr())) {
+                out.Push(w.posts[k - 1].id)
+            }
+        }
+        return ByPlace(out)
+    }
+    // `ids`, newest post first, with each reposted one moved up to where it was reposted.
+    internal function ByPlace(this, List<long> ids) -> List<long> {
+        List<Place> places = List<Place>()
+        unsigned long next = 0
+        for (unsigned long k = w.posts.Length(); k > 0 && next < ids.Length(); k--) {
+            if (w.posts[k - 1].id == ids[next]) {
+                long moved = w.posts[k - 1].reposted
+                places.Push(Place { id = ids[next], place = if (moved != 0) moved else ids[next] })
+                next++
+            }
+        }
+        places.SortBy((a, b) => a.place > b.place)
+        List<long> out = List<long>()
+        foreach (p in places) {
+            out.Push(p.id)
+        }
+        return out
+    }
+    // The posts with exactly the tag `word` (without '#'; capitals do not matter), newest first.
+    public function Tagged(this, string_view word) -> List<long> {
+        List<long> out = List<long>()
+        for (unsigned long k = w.posts.Length(); k > 0; k--) {
+            if (marks.HasTag(w.posts[k - 1].text.AsStr(), word)) {
+                out.Push(w.posts[k - 1].id)
+            }
+        }
+        return out
+    }
+    public function Knows(this, string_view handle) -> bool {
+        return PersonAt(handle) >= 0
+    }
 }
 
+struct Place : Copying {
+    public long id
+    public long place
+}
 struct Hook {
     public (string) => bool run
 }
