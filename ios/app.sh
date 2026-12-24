@@ -14,6 +14,6 @@ app=build/Okay.app
 rm -rf "$app"
 mkdir -p "$app"
 xcrun --sdk $sdk clang -target $target -o "$app/Okay" "$object" -framework UIKit -framework Foundation -lobjc
-cp ios/Info.plist "$app/Info.plist"
+cp ios/Info.plist ios/AppIcon*.png "$app/"
 if [ "$where" = simulator ]; then codesign --force --sign - "$app"; fi
 echo "made $app"

@@ -34,14 +34,16 @@ function Welcome(store.Store s) -> ios.View {
         ios.Add(column, handle)
         ios.View problem = ios.Label("", ios.Style.Detail, ios.Color("systemRed"))
         ios.Add(column, problem)
-        ios.Add(column, ios.FilledButton("Get started", own (ios.View _b) => {
+        ios.View start = ios.FilledButton("Get started", own (ios.View _b) => {
             string bad = s.Join(ios.TextOf(name).AsStr(), ios.TextOf(handle).AsStr())
             if (bad.Length() > 0) {
                 ios.SetText(problem, bad.AsStr())
                 return
             }
             ios.Restart()
-        }))
+        })
+        ios.Size(start, 0.0, 50.0)
+        ios.Add(column, start)
         ios.Add(column, ios.Label("Your profile and posts are kept on this phone only.", ios.Style.Small, ios.Color("secondaryLabel")))
         ios.Center(ios.Body(screen), column)
     })
